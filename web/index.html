@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ENC Routing</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+
+<link href="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.css" rel="stylesheet">
+<script src="https://unpkg.com/maplibre-gl@4/dist/maplibre-gl.js"></script>
+<script src="https://unpkg.com/pmtiles@3/dist/pmtiles.js"></script>
+
+<link href="app.css" rel="stylesheet">
+</head>
+<body>
+
+<div id="map"></div>
+<details id="info" class="panel" open>
+  <summary>ENC Routing<a class="repo-link" href="https://github.com/homingpigeom/enc-routing"
+       target="_blank" rel="noopener" title="Source on GitHub" aria-label="Source on GitHub">
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+    </a></summary>
+  <p>
+    Maritime route planning over NOAA electronic navigational charts. Land,
+    shallows, wrecks and obstructions come straight from the S-57 data, filtered
+    against the vessel's draft.
+  </p>
+  <p>
+    A costed grid plans the route through safe water, searching the charted
+    centerlines alongside it. Channel cells cost less, so fairways and dredged
+    areas are preferred while land, shallows, wrecks and obstructions stay
+    blocked, and a channel too narrow to hold a grid cell is still navigable,
+    because its centerline is.
+  </p>
+  <p>
+    Right-click to drop a start and a destination, then drag either to re-plan.
+  </p>
+</details>
+<div id="route" class="panel">
+  <div class="route-main">
+    <div class="title">Route</div>
+    <label class="coordinate-field">
+      <span>Start</span>
+      <input id="route-start" class="coordinate" type="text" list="harbor-datalist"
+             autocomplete="off" spellcheck="false" placeholder="marina name or -76.17,37.09">
+    </label>
+    <div id="route-waypoint-list"></div>
+    <button id="route-waypoint-add" class="waypoint-add" type="button">+ Add waypoint</button>
+    <label class="coordinate-field">
+      <span>Destination</span>
+      <input id="route-destination" class="coordinate" type="text" list="harbor-datalist"
+             autocomplete="off" spellcheck="false" placeholder="marina name or -76.46,37.01">
+    </label>
+    <label class="row">Draft (m)
+      <input id="draft" class="num" type="text" inputmode="decimal" value="1.5" data-min="0.1" data-max="30">
+    </label>
+    <div class="hint">Type a marina name or coordinates, click one on the map, or right-click to add a waypoint. Drag any marker to re-plan.</div>
+
+    <div class="route-actions">
+      <button id="route-fetch" type="button">Fetch route</button>
+      <button id="route-clear" type="button">Clear</button>
+    </div>
+    <div id="route-distance" class="distance"></div>
+  </div>
+  <details id="advanced" open>
+    <summary>Advanced<span class="info">i<span class="note">
+        <div class="topic"><b>Use charted channels</b>
+        <i>Turns on everything that treats a fairway or dredged area as
+            special, and does three things: makes channel water cheaper to
+            cross so the route favours it; splits the result into channel and
+            open-water sections; and snaps any channel run the grid produced
+            on its own onto the charted centerline. It changes route cost, and
+            the safety checks are the same either way. With this off, channel
+            water costs the same as any other and the route takes the shortest
+            safe line.</i></div>
+        <div class="topic"><b>Clean matched channels</b>
+        <i>Simplifies and rounds channel sections only where the result stays
+            inside the charted channel and clear of obstacles. It uses the
+            Corner radius setting when Smooth corners is enabled.</i></div>
+        <div class="topic"><b>Route along centerlines</b>
+        <i>Independent of the setting above, and about <em>connectivity</em>
+            rather than cost or finishing. The grid cannot cross a channel narrower than its own cell spacing:
+            no cell centre lands in the water, so there is nothing to route
+            through. This puts the charted centerlines into the search itself
+            so a channel of any width can carry the route. With it off the grid
+            searches alone, which in a narrow channel usually means no route at
+            all. Centerlines are checked against your draft like any other
+            water, so this never permits depth the vessel cannot take.</i></div>
+        <div class="topic"><b>Show search</b>
+        <i>Also return grid lines, preferred channel cells, expanded A* steps,
+            and the raw grid route. This can be large for a fine grid.</i></div>
+        <div class="topic"><b>Corridor (0.05–1)</b>
+        <i>Extra grid width as a fraction of route length. Too tight can close
+            a real detour; too wide creates many unnecessary cells.</i></div>
+        <div class="topic"><b>Grid (40–500 m)</b>
+        <i>Distance between grid-cell centres. Smaller follows narrow channels
+            more closely but takes longer and returns more search geometry.</i></div>
+        <div class="topic"><b>Tighten shortcuts</b>
+        <i>A second shortcutting pass: the shortened route is re-sampled every
+            2 km and the shortest chain of safe edges between those samples is
+            taken. The greedy first pass can commit to a jump that rules out a
+            longer one after it, which this recovers. The same obstacle and
+            channel checks apply, so the result is never longer than the first
+            pass and never less safe.</i></div>
+        <div class="topic"><b>Smooth corners / Corner radius (0–2000 m)</b>
+        <i>Rounds each corner in proportion to how sharp it is; a gentle bend
+            is left alone. The radius says how much of the corner is eased, not
+            how tightly the vessel may turn.</i></div>
+        <i class="note-footer">Out-of-range values are
+            clamped when the field loses focus.</i>
+      </span></span>
+    </summary>
+    <label class="row check" title="Treat fairways and dredged areas as special: cheaper to cross, split out as their own sections, and snapped to the charted centerline."><input id="p-channels" type="checkbox" checked> Use charted channels</label>
+    <label class="row check" title="Simplify and round channel sections only where the result stays inside the charted channel and clear of obstacles."><input id="p-channel-cleanup" type="checkbox" checked> Clean matched channels</label>
+    <label class="row check" title="Connectivity: search the charted centerlines too, so a channel narrower than one grid cell can still carry the route."><input id="p-centerline-nodes" type="checkbox" checked> Route along centerlines</label>
+    <label class="row check" title="Grid lines, channel-preferred cells, expanded A* steps, and the raw grid route. Fine grids can be large."><input id="p-debug" type="checkbox" checked> Show search</label>
+    <label class="row check" title="Ease sharp, safe corners after route shortening. This does not impose a vessel turn limit."><input id="p-smooth" type="checkbox" checked> Smooth corners</label>
+    <label class="row check" title="After shortcutting, re-sample the result and look for a shorter chain between the samples. Only ever shortens the route or leaves it as is."><input id="p-tighten" type="checkbox" checked> Tighten shortcuts</label>
+
+    <label class="row" title="Extra grid width as a fraction of route length.">
+      Corridor <input id="p-corridor" class="num" type="text" inputmode="decimal" value="0.75" data-min="0.05" data-max="1">
+    </label>
+    <label class="row" title="Distance between grid-cell centres. Smaller is more detailed but slower.">
+      Grid (m) <input id="p-grid" class="num" type="text" inputmode="decimal" value="100" data-min="40" data-max="500">
+    </label>
+    <label class="row" title="Requested radius for safe corner easing, in metres. It is not a vessel turn limit or a clearance margin.">
+      Corner radius (m) <input id="p-corner" class="num" type="text" inputmode="decimal" value="500" data-min="0" data-max="2000">
+    </label>
+  </details>
+</div>
+<div id="route-toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+<datalist id="harbor-datalist"></datalist>
+
+<div id="menu" class="panel">
+  <button data-set="start">Set start here</button>
+  <button data-set="destination">Set destination here</button>
+  <button data-waypoint>Add waypoint here</button>
+  <button data-copy title="lon,lat (the order --start and --destination expect)">Copy coordinates</button>
+</div>
+
+<details id="layers" class="panel">
+  <summary>Layers</summary>
+  <div id="layers-body">
+    <label class="row" title="Show or hide the planned route without clearing its start and destination."><input type="checkbox" data-layer="route-casing,route-line" checked> Route</label>
+    <label class="row"><input type="checkbox" data-layer="depare-fill" checked> Depth areas</label>
+    <label class="row"><input type="checkbox" data-layer="boylat-points" checked> Lateral buoys</label>
+    <label class="row"><input type="checkbox" data-layer="harbor-points,harbor-labels" checked> Marinas and ports</label>
+    <label class="row" title="Prebuilt channel centerlines, coloured and labelled by the component they belong to."><input type="checkbox" id="centerline-box" data-layer="centerline-edges,centerline-labels"> Channel centerline</label>
+    <div id="centerline-hint" class="hint" hidden>Zoom in to load the channel centerline.</div>
+    <div class="title search">
+      <span>Search<span class="info">i<span class="note">
+        <div class="topic"><b>Grid bounds</b>
+        <i>The dark-blue outline is the request area. Each pass below has its own
+            grid: guided fine passes show only the ribbon A* was allowed to use.</i></div>
+        <div class="topic"><b>Centerline expansions</b>
+        <i>Violet dots are A* steps taken along a charted centerline rather than
+            across the grid. They show where the lattice handed over: in a
+            channel narrower than one cell, that is the whole passage.</i></div>
+        <div class="topic"><b>Pass search space</b>
+        <i>Fine lines show allowed cells, gold points are channel-preferred cells
+            classified during that pass, and coloured points are A* expansions.</i></div>
+        <div class="topic"><b>Raw routes</b>
+        <i>Each raw route is the result before the next stage begins. The coarse
+            route is therefore the guide used to build the fine ribbon.</i></div>
+      </span></span></span>
+    </div>
+    <label class="row search"><input type="checkbox" data-search-selector data-layer="debug-grid-bounds" checked disabled> Request bounds</label>
+    <div class="search-stage search">
+      <span>1. Coarse global pass</span>
+      <label class="row"><input type="checkbox" data-search-selector data-search-geometry data-layer="debug-coarse-grid,debug-coarse-preferred,debug-coarse-steps,debug-coarse-centerline" disabled> Search space and expansions</label>
+      <label class="row"><input type="checkbox" data-search-selector data-layer="debug-coarse-raw" disabled> Initial coarse route</label>
+    </div>
+    <div class="search-stage search">
+      <span>2. Fine 900 m ribbon</span>
+      <label class="row"><input type="checkbox" data-search-selector data-search-geometry data-layer="debug-fine-initial-grid,debug-fine-initial-preferred,debug-fine-initial-steps,debug-fine-initial-centerline" checked disabled> Search space and expansions</label>
+      <label class="row"><input type="checkbox" data-search-selector data-layer="debug-fine-initial-raw" checked disabled> Fine route</label>
+    </div>
+    <div class="search-stage search">
+      <span>3. Fine 1.8 km retry</span>
+      <label class="row"><input type="checkbox" data-search-selector data-search-geometry data-layer="debug-fine-widened-grid,debug-fine-widened-preferred,debug-fine-widened-steps,debug-fine-widened-centerline" disabled> Search space and expansions</label>
+      <label class="row"><input type="checkbox" data-search-selector data-layer="debug-fine-widened-raw" disabled> Fine route</label>
+    </div>
+    <div class="search-stage search">
+      <span>4. Full fine-grid fallback</span>
+      <label class="row"><input type="checkbox" data-search-selector data-search-geometry data-layer="debug-fine-full-grid,debug-fine-full-preferred,debug-fine-full-steps,debug-fine-full-centerline" disabled> Search space and expansions</label>
+      <label class="row"><input type="checkbox" data-search-selector data-layer="debug-fine-full-raw" disabled> Fine route</label>
+    </div>
+    <div class="search-stage search">
+      <span>Single grid pass</span>
+      <label class="row"><input type="checkbox" data-search-selector data-search-geometry data-layer="debug-single-grid,debug-single-preferred,debug-single-steps,debug-single-centerline" disabled> Search space and expansions</label>
+      <label class="row"><input type="checkbox" data-search-selector data-layer="debug-single-raw" disabled> Raw route</label>
+    </div>
+  </div>
+</details>
+<details id="legend" class="panel">
+  <summary>Legend</summary>
+  <div id="legend-body">
+    <div class="legend-group">
+      <div class="legend-heading">Chart</div>
+      <div class="row"><span class="swatch depth-0-2"></span>0&ndash;2 m</div>
+      <div class="row"><span class="swatch depth-2-5"></span>2&ndash;5 m</div>
+      <div class="row"><span class="swatch depth-5-10"></span>5&ndash;10 m</div>
+      <div class="row"><span class="swatch depth-10-20"></span>10&ndash;20 m</div>
+      <div class="row"><span class="swatch depth-20-50"></span>20&ndash;50 m</div>
+      <div class="row"><span class="swatch depth-50-plus"></span>50 m+</div>
+      <div class="row"><span class="swatch dot port"></span>Port buoy</div>
+      <div class="row"><span class="swatch dot starboard"></span>Starboard buoy</div>
+      <div class="row"><span class="swatch dot preferred"></span>Preferred channel</div>
+      <div class="row"><span class="swatch route-centerline"></span>Route, on a centerline</div>
+      <div class="row"><span class="swatch route-channel"></span>Route, in a channel</div>
+      <div class="row"><span class="swatch route-open"></span>Route, open water</div>
+    </div>
+    <div class="legend-group">
+      <div class="legend-heading">Search</div>
+      <div class="row"><span class="swatch raw-route"></span>Raw grid route</div>
+      <div class="row"><span class="swatch dot preferred"></span>Preferred channel cell</div>
+      <div class="row"><span class="swatch dot expanded-cell"></span>Expanded grid cell</div>
+      <div class="row"><span class="swatch dot expanded-centerline"></span>Expanded centerline vertex</div>
+    </div>
+  </div>
+</details>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

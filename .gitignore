@@ -1,0 +1,8 @@
+/target
+/data
+/out
+.claude
+.idea
+.venv
+.DS_Store
+todo.md

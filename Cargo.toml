@@ -1,0 +1,42 @@
+[package]
+name = "enc-routing"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Maritime route planning over NOAA electronic navigational charts"
+
+[lib]
+name = "enc_routing"
+path = "src/lib.rs"
+
+[[bin]]
+name = "enc-routing"
+path = "src/bin/cli.rs"
+
+[[bin]]
+name = "enc-routing-server"
+path = "src/bin/server.rs"
+required-features = ["server"]
+
+[features]
+default = ["postgres", "snapshot", "server"]
+# PostGIS source — servers and the data pipeline.
+postgres = ["sqlx/postgres"]
+# GeoPackage snapshot source — devices with no database.
+snapshot = ["sqlx/sqlite", "geozero/with-wkb"]
+# HTTP service. Left out of a device build that only needs the CLI.
+server = ["dep:axum", "dep:tower-http"]
+
+[dependencies]
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "macros"] }
+tokio = { version = "1", features = ["full"] }
+geo = "0.33"
+rstar = "0.12"
+serde = { version = "1", features = ["derive"] }
+anyhow = "1"
+geozero = { version = "0.15", features = ["with-geo", "with-wkb"] }
+log = "0.4"
+env_logger = "0.11"
+clap = { version = "4", features = ["derive", "env"] }
+axum = { version = "0.8", optional = true }
+tower-http = { version = "0.6", optional = true, features = ["fs", "trace"] }
