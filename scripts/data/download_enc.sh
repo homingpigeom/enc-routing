@@ -17,7 +17,9 @@ set -euo pipefail
 # Set DATA_DIR to change the destination (default: data/enc).
 
 BASE_URL="https://charts.noaa.gov/ENCs"
-DATA_DIR="${DATA_DIR:-data/enc}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+DATA_DIR="${DATA_DIR:-$REPO_DIR/data/enc}"
 
 mkdir -p "$DATA_DIR"
 

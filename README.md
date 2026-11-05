@@ -40,8 +40,7 @@ it runs.
 
 - Rust, edition 2024
 - PostgreSQL with PostGIS for the database workflow, with the `postgis_sfcgal`
-  and `pgrouting` extensions available on the server — the centerline build
-  enables them itself
+  and `pgrouting` extensions available on the server
 - GDAL (`ogr2ogr`) and `psql` for the data scripts
 - `tippecanoe` only for the optional viewer tiles
 - `node` only for the viewer check under Development checks
@@ -56,12 +55,19 @@ cargo build --release
 
 ## Prepare chart data
 
-Create the database first; no script does it:
+Create the database and its extensions first; no script does it. Creating
+these extensions needs a superuser, so run this as one (for example with
+`sudo -u postgres`):
 
 ```bash
 createdb enc
 psql -d enc -c 'CREATE EXTENSION postgis'
+psql -d enc -c 'CREATE EXTENSION postgis_sfcgal'
+psql -d enc -c 'CREATE EXTENSION pgrouting'
 ```
+
+`postgis_sfcgal` and `pgrouting` are only used to build the channel
+centerline; a database restored from a dump does not need `pgrouting`.
 
 Every data and viewer script reads its connection from `DB_NAME`, `DB_USER`,
 `DB_PASS`, `DB_HOST`, and `DB_PORT`, defaulting to `enc`, `postgres`,
@@ -76,14 +82,20 @@ Download US cells by name, or put `.000` ENC files in `data/enc/`:
 ./scripts/data/merge_bands.sh
 ```
 
+For a large download, such as all NOAA cells, load in parallel and merge in
+the same run. Each job holds one database connection:
+
+```bash
+./scripts/data/load_enc.sh --jobs 8 --merge
+```
+
 `merge_bands.sh` is required. ENC cells overlap; it retains the highest-detail
 chart data so a broad older cell cannot incorrectly close navigable water.
 
 Build the channel centerline after merging. The router searches these centerlines
 alongside the grid, which is what lets it find a route through a channel
-narrower than one grid cell — on the Elizabeth River, necks of 19–46 m against
-a 100 m default grid. It builds with the `postgis_sfcgal` and `pgrouting`
-extensions, which the script enables itself; without them installed, routing
+narrower than one grid cell. It builds with the `postgis_sfcgal` and `pgrouting`
+extensions created above; without them, routing
 still works in open water but narrow channels will often return no route.
 
 ```bash
@@ -153,7 +165,7 @@ GET  /health
 ```
 
 `waypoints` is an optional array of `[lon,lat]` stops, in order, that the route
-must pass through — the `--waypoint` flag's equivalent. Each leg is planned
+must pass through, the equivalent of the `--waypoint` flag. Each leg is planned
 separately and the legs are joined at the shared stop.
 
 `/route` also accepts the CLI's switches as optional fields: `corridor`,
@@ -161,7 +173,7 @@ separately and the legs are joined at the shared stop.
 `corner_radius_m`, `segments`, and `debug`. One field has no CLI flag:
 `centerline_nodes` (default true) keeps the charted centerlines in the A*
 graph. Over HTTP the two are independent, so `"channels": false` still
-searches the centerlines — they cost what they measure instead of less.
+searches the centerlines; they cost what they measure instead of less.
 
 `/centerline` returns the charted centerlines as GeoJSON, each edge labelled with
 its `component`. It answers with whole components rather than the slice inside
@@ -175,9 +187,9 @@ flags are `--source` (PostGIS URL or GeoPackage path, from `DATABASE_URL`),
 (`300`) as a hard ceiling on any single leg's distance (start to first
 waypoint, waypoint to waypoint, ..., last waypoint to destination; legs are
 planned independently and in parallel, so this bounds each one rather than
-the route's total) — unlike `--draft`/`--corridor` it cannot be overridden
-per request — `--listen` (`0.0.0.0:3000`), `--static-dir` (`web`), and
-`--tiles-dir` (`data`).
+the route's total). Unlike `--draft` and `--corridor`, it cannot be overridden
+per request. The remaining flags are `--listen` (`0.0.0.0:3000`),
+`--static-dir` (`web`), and `--tiles-dir` (`data`).
 
 Each request logs one INFO line per stage: the request, chart loading on a
 cache miss, the centerline edge count, and the planned route. Pass `--timing`
@@ -234,6 +246,12 @@ BBOX=-76.7,38.2,-76.3,39.3 OUT=chesapeake.gpkg \
   --source chesapeake.gpkg \
   --start -76.4755,39.1905 --destination -76.3693,39.1283
 ```
+
+The GeoPackage carries the merged chart tables and, when
+`build_channel_centerline.sh` has run, the channel centerlines: every
+component that touches the region, exported whole. A snapshot without them
+still routes, with a warning, but narrow channels then have no centerline to
+carry the route.
 
 ## Development checks
 

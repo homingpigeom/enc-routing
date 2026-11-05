@@ -8,7 +8,7 @@ set -euo pipefail
 #
 # Usage:
 #   ./scripts/build_depare_pmtiles.sh
-#   OUT_DIR=web/tiles ./scripts/build_depare_pmtiles.sh
+#   OUT_DIR=web/tiles ./scripts/web/build_depare_pmtiles.sh
 #
 # Tunables:
 #   MINZOOM/MAXZOOM  passed to tippecanoe   (default 0/14)
@@ -16,7 +16,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../lib/db_defaults.sh"
 
-OUT_DIR="${OUT_DIR:-data}"
+REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+OUT_DIR="${OUT_DIR:-$REPO_DIR/data}"
 
 MINZOOM="${MINZOOM:-0}"
 MAXZOOM="${MAXZOOM:-14}"

@@ -41,7 +41,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../lib/db_defaults.sh"
 
-OUT_DIR="${OUT_DIR:-data}"
+REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+OUT_DIR="${OUT_DIR:-$REPO_DIR/data}"
 
 DEDUP_TOL_M="${DEDUP_TOL_M:-30}"
 MINZOOM="${MINZOOM:-8}"

@@ -1,6 +1,8 @@
 //! Chart-data sources.
 
 use anyhow::Result;
+use geo::Geometry;
+use geozero::wkb::{self, FromWkb};
 
 use crate::{
     CenterlineEdge, LabeledCenterlineEdge,
@@ -71,14 +73,11 @@ impl AnySource {
     /// Prebuilt channel centerlines covering `bbox`, or `None` from a source
     /// that cannot carry them.
     pub async fn centerline_in_bbox(&self, bbox: &BBox) -> Result<Option<Vec<CenterlineEdge>>> {
-        // Only the Postgres arm reads `bbox`, so a snapshot-only build has no
-        // use for it.
-        let _ = bbox;
         match self {
             #[cfg(feature = "postgres")]
             Self::Postgres(source) => source.centerline_in_bbox(bbox).await.map(Some),
             #[cfg(feature = "snapshot")]
-            Self::Snapshot(_) => Ok(None),
+            Self::Snapshot(source) => source.centerline_in_bbox(bbox).await.map(Some),
         }
     }
 
@@ -89,14 +88,30 @@ impl AnySource {
         &self,
         bbox: &BBox,
     ) -> Result<Option<Vec<LabeledCenterlineEdge>>> {
-        let _ = bbox;
         match self {
             #[cfg(feature = "postgres")]
             Self::Postgres(source) => source.centerline_components_in_bbox(bbox).await.map(Some),
             #[cfg(feature = "snapshot")]
-            Self::Snapshot(_) => Ok(None),
+            Self::Snapshot(source) => source.centerline_components_in_bbox(bbox).await.map(Some),
         }
     }
+}
+
+/// Splits one WKB LineString into its two-point centerline edges. Anything
+/// else decodes to nothing: the centerline table holds LineStrings only.
+#[cfg_attr(not(any(feature = "postgres", feature = "snapshot")), allow(dead_code))]
+fn decode_centerline_edge(wkb_bytes: &[u8]) -> Vec<CenterlineEdge> {
+    let mut cursor = std::io::Cursor::new(wkb_bytes);
+    let Ok(geometry) = Geometry::from_wkb(&mut cursor, wkb::WkbDialect::Wkb) else {
+        return Vec::new();
+    };
+    let Geometry::LineString(line) = geometry else {
+        return Vec::new();
+    };
+    line.0
+        .windows(2)
+        .map(|segment| [[segment[0].x, segment[0].y], [segment[1].x, segment[1].y]])
+        .collect()
 }
 
 impl ChartSource for AnySource {

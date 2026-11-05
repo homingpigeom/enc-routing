@@ -3,13 +3,11 @@
 mod load;
 
 use anyhow::{Context, Result};
-use geo::Geometry;
-use geozero::wkb::{self, FromWkb};
 use sqlx::{Row, postgres::PgPool};
 
 use crate::{CenterlineEdge, LabeledCenterlineEdge, enc::BBox};
 
-use super::{COVERAGE_MARGIN_DEG, ChartSource, Charts, LoadOptions};
+use super::{COVERAGE_MARGIN_DEG, ChartSource, Charts, LoadOptions, decode_centerline_edge};
 use load::{load_channels, load_obstacles};
 
 pub struct PostgisSource {
@@ -118,20 +116,6 @@ FROM channel_centerline_edges
 WHERE component = ANY($1)
 ORDER BY id
 "#;
-
-fn decode_centerline_edge(wkb_bytes: &[u8]) -> Vec<CenterlineEdge> {
-    let mut cursor = std::io::Cursor::new(wkb_bytes);
-    let Ok(geometry) = Geometry::from_wkb(&mut cursor, wkb::WkbDialect::Wkb) else {
-        return Vec::new();
-    };
-    let Geometry::LineString(line) = geometry else {
-        return Vec::new();
-    };
-    line.0
-        .windows(2)
-        .map(|segment| [[segment[0].x, segment[0].y], [segment[1].x, segment[1].y]])
-        .collect()
-}
 
 impl ChartSource for PostgisSource {
     async fn load(&self, bbox: &BBox, options: &LoadOptions) -> Result<Charts> {

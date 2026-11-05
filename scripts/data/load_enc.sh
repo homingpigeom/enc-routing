@@ -15,7 +15,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../lib/db_defaults.sh"
 
-DATA_DIR="${DATA_DIR:-data/enc}"
+REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+DATA_DIR="${DATA_DIR:-$REPO_DIR/data/enc}"
 TARGET_SRS="${TARGET_SRS:-EPSG:4326}"
 PG_CONN="PG:dbname=$DB_NAME user=$DB_USER password=$DB_PASS host=$DB_HOST port=$DB_PORT"
 
@@ -146,7 +147,7 @@ fi
 # Phase 2: the rest, in parallel.
 if [[ ${#remaining[@]} -gt 0 ]]; then
     echo ""
-    echo "Importing ${#remaining[@]} remaining file(s) with $JOBS job(s)"
+    echo "Importing the remaining ${#remaining[@]} of $TOTAL_FILES file(s) with $JOBS job(s)"
     if (( JOBS > 1 )); then
         printf '%s\0' "${remaining[@]}" | xargs -0 -P "$JOBS" -n 1 "$0" --append-only
     else
