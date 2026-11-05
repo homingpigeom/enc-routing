@@ -46,7 +46,9 @@ load_file() {
             -sql "SELECT *, '${cell_name}' AS cell_name, ${band} AS band FROM ${layer}"
             -nln "$layer"
         )
-        if [[ "$mode" == "create" ]]; then
+        # Overwrite only layers no earlier cell in this run has created;
+        # overwriting the rest would drop the rows already loaded.
+        if [[ "$mode" == "create" && "$missing" == *" $layer "* ]]; then
             ogr_args+=(-lco OVERWRITE=YES)
         else
             ogr_args+=(-append)
@@ -121,7 +123,8 @@ for f in "${files[@]}"; do
         remaining+=("$f")
         continue
     fi
-    echo "Creating tables from: $(basename "$f")"
+    # \r\033[K clears the progress line so the message gets its own line.
+    printf '\r\033[KCreating tables from: %s (missing:%s)\n' "$(basename "$f")" "${missing% }"
     load_file "$f" create
     for layer in "${LAYERS[@]}"; do
         [[ "$missing" == *" $layer "* ]] || continue
