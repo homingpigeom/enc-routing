@@ -103,7 +103,7 @@ fi
 
 # Shared with workers; only the parent creates and removes it.
 export TOTAL_FILES="${#files[@]}"
-PROGRESS_FILE="$(mktemp -t enc_load)"
+PROGRESS_FILE="$(mktemp "${TMPDIR:-/tmp}/enc_load.XXXXXX")"
 export PROGRESS_FILE
 trap 'rm -f "$PROGRESS_FILE"' EXIT
 
