@@ -68,6 +68,12 @@ table_exists() {
           -tAc "SELECT to_regclass('public.$1') IS NOT NULL")" == "t" ]]
 }
 
+# load_file hides ogr2ogr errors, so a missing binary would look like empty cells.
+if ! command -v ogr2ogr >/dev/null; then
+    echo "ogr2ogr not found; install GDAL (e.g. apt install gdal-bin)" >&2
+    exit 1
+fi
+
 MERGE=false
 JOBS=1
 APPEND_ONLY=false   # set when re-invoked as a parallel worker
