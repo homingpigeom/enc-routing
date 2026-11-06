@@ -12,7 +12,7 @@ use super::{Anchor, CenterlineEdge};
 /// How close two centerline endpoints must be to count as the same junction.
 ///
 /// They are rarely bit-identical. `ST_ApproximateMedialAxis` emits branch tips
-/// that are near-coincident rather than exactly shared — measured across one
+/// that are near-coincident rather than exactly shared: measured across one
 /// Elizabeth River corridor the gaps run from 2 mm to 4.8 m, median 0.68 m,
 /// and none of them straddle a tile boundary, so this is the straight-skeleton
 /// construction rather than the per-tile UTM round trip.
@@ -57,7 +57,7 @@ impl RTreeObject for CenterlineNode {
 }
 
 impl PointDistance for CenterlineNode {
-    /// Degree space, which is anisotropic — good enough to rank candidates
+    /// Degree space, which is anisotropic, but good enough to rank candidates
     /// nearest-first; the caller re-measures in metres before accepting one.
     fn distance_2(&self, point: &LonLat) -> f64 {
         (self.point[0] - point[0]).powi(2) + (self.point[1] - point[1]).powi(2)

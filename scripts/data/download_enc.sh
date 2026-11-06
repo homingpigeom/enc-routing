@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Convenience fetcher for NOAA ENC cells — US waters only.
+# Convenience fetcher for NOAA ENC cells, US waters only.
 #
 # This is one source among many. Charts come from national hydrographic offices
 # and every one publishes differently, so for anywhere outside the US, download
@@ -67,4 +67,4 @@ case "${1:-}" in
         ;;
 esac
 
-echo "Done. ENC data is in $DATA_DIR — run ./scripts/data/load_enc.sh to import it."
+echo "Done. ENC data is in $DATA_DIR; run ./scripts/data/load_enc.sh to import it."

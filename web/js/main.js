@@ -20,6 +20,11 @@ const map = new maplibregl.Map({
   hash: true,
 });
 
+// Small screens start with the reference panels and advanced options closed.
+if (window.matchMedia("(max-width: 720px)").matches) {
+  for (const el of document.querySelectorAll("#info, #advanced")) el.open = false;
+}
+
 map.addControl(new maplibregl.NavigationControl(), "top-right");
 
 map.on("load", () => {

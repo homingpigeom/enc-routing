@@ -9,24 +9,24 @@ set -euo pipefail
 # 1. Colour. BOYLAT's own COLOUR attribute is the real charted colour and
 #    takes priority; CATLAM (port/starboard-hand) is only a fallback when
 #    COLOUR is missing. The fallback assumes IALA System B (red-right-
-#    returning) since this is NOAA/US data — flip red/green in
+#    returning) since this is NOAA/US data; flip red/green in
 #    boylat_mark_colour() below for IALA A waters.
 #
 # 2. Duplicates. The same physical buoy is often charted in more than one
 #    overlapping band (a harbour cell and the approach cell around it), so
 #    naively exporting every row draws it twice. Nearby points within
 #    DEDUP_TOL_M of each other are clustered and only the highest-band one
-#    is kept — same "finer chart wins" priority as merge_bands.sh, just
+#    is kept, the same "finer chart wins" priority as merge_bands.sh, just
 #    expressed as a pick instead of a polygon clip since points don't have
 #    a coverage-gap problem to fill in.
 #
 # 3. No thinning. tippecanoe's default point handling drops features as
-#    density rises to keep tiles small — fine for a basemap layer, not for
+#    density rises to keep tiles small; fine for a basemap layer, not for
 #    aids to navigation, which need to stay visible at every zoom from
 #    MINZOOM to MAXZOOM rather than fading out because a harbour looked
 #    "too busy". -r1/--no-feature-limit/--no-tile-size-limit keep every
 #    buoy in every tile; that's only safe because a buoy count is small
-#    (hundreds, not millions) — revisit if this ever covers a whole coast.
+#    (hundreds, not millions); revisit if this ever covers a whole coast.
 #
 # Usage:
 #   ./scripts/build_boylat_pmtiles.sh
@@ -55,7 +55,7 @@ PSQL=(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" -v ON_ERROR_S
 PG_CONN="PG:dbname=$DB_NAME user=$DB_USER password=$DB_PASS host=$DB_HOST port=$DB_PORT"
 
 command -v tippecanoe >/dev/null 2>&1 || {
-    echo "ERROR: tippecanoe not found — brew install tippecanoe (or your package manager's equivalent)." >&2
+    echo "ERROR: tippecanoe not found; brew install tippecanoe (or your package manager's equivalent)." >&2
     exit 1
 }
 
@@ -91,7 +91,7 @@ BEGIN
     IF is_red THEN RETURN 'red'; END IF;
     IF is_green THEN RETURN 'green'; END IF;
 
-    -- COLOUR wasn't charted (or wasn't red/green) — fall back to CATLAM,
+    -- COLOUR wasn't charted (or wasn't red/green): fall back to CATLAM,
     -- assuming IALA B.
     CASE catlam
         WHEN 1 THEN RETURN 'green';           -- port-hand

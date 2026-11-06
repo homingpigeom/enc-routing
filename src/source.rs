@@ -61,13 +61,13 @@ impl AnySource {
             #[cfg(feature = "postgres")]
             return Ok(Self::Postgres(PostgisSource::connect(spec).await?));
             #[cfg(not(feature = "postgres"))]
-            anyhow::bail!("built without the `postgres` feature — pass a snapshot file");
+            anyhow::bail!("built without the `postgres` feature; pass a snapshot file");
         }
 
         #[cfg(feature = "snapshot")]
         return Ok(Self::Snapshot(SnapshotSource::open(spec).await?));
         #[cfg(not(feature = "snapshot"))]
-        anyhow::bail!("built without the `snapshot` feature — pass a postgres:// URL");
+        anyhow::bail!("built without the `snapshot` feature; pass a postgres:// URL");
     }
 
     /// Prebuilt channel centerlines covering `bbox`, or `None` from a source

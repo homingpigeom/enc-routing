@@ -46,12 +46,15 @@ const CURVE_STEPS: usize = 12;
 /// staircase is longer than any such window, which leaves the result short of
 /// the straight line an unobstructed chord would give. One chord test is one
 /// indexed clearance check, roughly 280 ns.
-pub fn shorten_path(path: &[LonLat], obstacles: &ObstacleIndex, tighten: bool) -> Vec<LonLat> {
-    let shortened = shorten_path_with(path, path.len(), |from, to| edge_clear(from, to, obstacles));
-    if !tighten {
-        return shortened;
-    }
-    tighten_path_with(&shortened, TIGHTEN_SPACING_M, |from, to| {
+pub fn shorten_path(path: &[LonLat], obstacles: &ObstacleIndex) -> Vec<LonLat> {
+    shorten_path_with(path, path.len(), |from, to| edge_clear(from, to, obstacles))
+}
+
+/// Second pass over a shortened path: the shortest chain of obstacle-clear
+/// edges between samples every [`TIGHTEN_SPACING_M`]. Kept separate from
+/// `shorten_path` so the two can be timed apart.
+pub fn tighten_path(path: &[LonLat], obstacles: &ObstacleIndex) -> Vec<LonLat> {
+    tighten_path_with(path, TIGHTEN_SPACING_M, |from, to| {
         edge_clear(from, to, obstacles)
     })
 }
@@ -329,13 +332,13 @@ mod tests {
     fn shortening_removes_a_clear_grid_staircase() {
         let path = vec![[0.0, 0.0], [0.001, 0.0], [0.001, 0.001], [0.002, 0.001]];
         assert_eq!(
-            shorten_path(&path, &obstacle_index(Vec::new()), true),
+            shorten_path(&path, &obstacle_index(Vec::new())),
             vec![path[0], path[3]]
         );
     }
 
     #[test]
-    fn tighten_true_finds_a_shorter_chain_than_the_greedy_pass_alone() {
+    fn tightening_finds_a_shorter_chain_than_the_greedy_pass_alone() {
         // The obstacle blocks the direct chords past either corner, so
         // greedy shortcutting is left with a square detour: up, across,
         // down. Its edges still leave room for a shallower diagonal cut past
@@ -350,8 +353,8 @@ mod tests {
             (x: 0.05, y: -0.01),
         ]]);
 
-        let untightened = shorten_path(&path, &obstacles, false);
-        let tightened = shorten_path(&path, &obstacles, true);
+        let untightened = shorten_path(&path, &obstacles);
+        let tightened = tighten_path(&untightened, &obstacles);
 
         assert_eq!(untightened.first(), path.first());
         assert_eq!(untightened.last(), path.last());

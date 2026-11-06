@@ -20,9 +20,9 @@ required-features = ["server"]
 
 [features]
 default = ["postgres", "snapshot", "server"]
-# PostGIS source — servers and the data pipeline.
+# PostGIS source: servers and the data pipeline.
 postgres = ["sqlx/postgres"]
-# GeoPackage snapshot source — devices with no database.
+# GeoPackage snapshot source: devices with no database.
 snapshot = ["sqlx/sqlite", "geozero/with-wkb"]
 # HTTP service. Left out of a device build that only needs the CLI.
 server = ["dep:axum", "dep:tower-http"]

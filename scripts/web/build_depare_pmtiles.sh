@@ -28,7 +28,7 @@ export PGPASSWORD="$DB_PASS"
 PG_CONN="PG:dbname=$DB_NAME user=$DB_USER password=$DB_PASS host=$DB_HOST port=$DB_PORT"
 
 command -v tippecanoe >/dev/null 2>&1 || {
-    echo "ERROR: tippecanoe not found — brew install tippecanoe (or your package manager's equivalent)." >&2
+    echo "ERROR: tippecanoe not found; brew install tippecanoe (or your package manager's equivalent)." >&2
     exit 1
 }
 
@@ -36,7 +36,7 @@ mkdir -p "$OUT_DIR"
 
 echo "[$(ts)] Streaming DEPARE and DRGARE depth surfaces into tippecanoe..."
 # ogr2ogr writes to GDAL's virtual stdout, tippecanoe reads GeoJSON from
-# stdin ('-') — cuts out the write-then-reread of a depare.geojson entirely.
+# stdin ('-'), which cuts out the write-then-reread of a depare.geojson entirely.
 # --detect-shared-borders keeps neighboring depth-range polygons simplified in
 # step as zoom drops, instead of each edge drifting independently and opening
 # gaps/overlaps between bands. The source-layer retains its established

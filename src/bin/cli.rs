@@ -209,7 +209,7 @@ async fn main() -> Result<()> {
         } else {
             log::Level::Debug
         },
-        "Timing summary (CLI): total {:.1?} — charts {:.1?}; centerline {:.1?}; planner {:.1?}; file output {:.1?}",
+        "Timing summary (CLI): total {:.1?}: charts {:.1?}; centerline {:.1?}; planner {:.1?}; file output {:.1?}",
         run_started.elapsed(),
         charts_elapsed,
         centerline_elapsed,

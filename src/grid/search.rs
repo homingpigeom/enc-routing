@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     cmp::Ordering,
     collections::{BinaryHeap, HashMap, HashSet},
     time::{Duration, Instant},
@@ -101,6 +102,11 @@ struct SearchContext<'a> {
     centerline: Option<&'a CenterlineNetwork>,
     config: &'a GridConfig,
     capture_debug: bool,
+    /// Time and count of `edge_stays_in_channel` calls in `rate`. Cells,
+    /// because `rate` runs behind a shared borrow; reset at the start of each
+    /// `search` so every pass reports its own.
+    channel_edge: Cell<Duration>,
+    channel_edge_checks: Cell<usize>,
 }
 
 impl SearchContext<'_> {
@@ -110,7 +116,7 @@ impl SearchContext<'_> {
     /// The test is on the edge rather than on the node it lands on, for two
     /// reasons. A cell counts as channel water when a channel merely *touches*
     /// it (`rect_touches_channel`), so a node-based discount would extend half
-    /// a cell diagonal beyond the charted edge — 71 m at 100 m cells — and the
+    /// a cell diagonal beyond the charted edge (71 m at 100 m cells), and the
     /// search would cut the outside of a bend through that margin. And a long
     /// hop between two channel nodes (a lattice cell reaching for a centerline
     /// vertex, an endpoint attaching, the shortcut to the destination) can
@@ -122,9 +128,15 @@ impl SearchContext<'_> {
     /// connectivity alone.
     fn rate(&self, from: LonLat, to: LonLat, to_in_channel: bool) -> f64 {
         let inside = to_in_channel
-            && self
-                .channels
-                .is_some_and(|channels| edge_stays_in_channel(channels, from, to));
+            && self.channels.is_some_and(|channels| {
+                let started = Instant::now();
+                let inside = edge_stays_in_channel(channels, from, to);
+                self.channel_edge
+                    .set(self.channel_edge.get() + started.elapsed());
+                self.channel_edge_checks
+                    .set(self.channel_edge_checks.get() + 1);
+                inside
+            });
         if inside {
             self.config.channel_cost
         } else {
@@ -207,6 +219,8 @@ pub fn plan(
         centerline: config.centerline_nodes.then_some(centerline).flatten(),
         config,
         capture_debug: debug::active(),
+        channel_edge: Cell::default(),
+        channel_edge_checks: Cell::default(),
     };
     let fine_cell_size_m = config.cell_size_m.max(MIN_CELL_SIZE_M);
     if fine_cell_size_m >= COARSE_CELL_SIZE_M {
@@ -266,6 +280,8 @@ fn route_from_search(result: SearchResult, passes: Vec<GridPass>) -> GridRoute {
             total.channel_checks += pass.timing.channel_checks;
             total.edge_clearance += pass.timing.edge_clearance;
             total.edge_checks += pass.timing.edge_checks;
+            total.channel_edge += pass.timing.channel_edge;
+            total.channel_edge_checks += pass.timing.channel_edge_checks;
             total.search += pass.timing.search;
             total
         });
@@ -298,6 +314,9 @@ fn search(
             depth: blocked.depth,
         });
     }
+
+    context.channel_edge.take();
+    context.channel_edge_checks.take();
 
     let started = Instant::now();
     // A guided pass only ever visits cells inside the ribbon, so it lays its
@@ -423,6 +442,8 @@ fn search(
                     channel_checks: grid.classification.channel_checks,
                     edge_clearance: caches.clearance.elapsed,
                     edge_checks: caches.clearance.checks,
+                    channel_edge: context.channel_edge.get(),
+                    channel_edge_checks: context.channel_edge_checks.get(),
                     search: started.elapsed(),
                 },
             });
@@ -752,7 +773,7 @@ fn centerline_links(context: &SearchContext<'_>, point: LonLat, reach_m: f64) ->
 }
 
 /// Obstacle clearance for edges, memoised per node pair and timed, so every
-/// kind of edge — lattice, centerline or connector — is checked and accounted
+/// kind of edge (lattice, centerline or connector) is checked and accounted
 /// for the same way.
 #[derive(Default)]
 struct Clearance {

@@ -78,11 +78,12 @@ function el(id = "", layerBox = null) {
 }
 
 globalThis.window = globalThis;
+globalThis.matchMedia = () => ({ matches: false });
 globalThis.document = {
   body: el("body"),
   addEventListener(type, fn) { handlers.push([`document:${type}`, fn]); },
   getElementById(id) {
-    if (!IDS.has(id)) throw new Error(`getElementById("${id}") — no such id in index.html`);
+    if (!IDS.has(id)) throw new Error(`getElementById("${id}"): no such id in index.html`);
     if (id === "route-start" || id === "route-destination") {
       if (!persistentElements.has(id)) persistentElements.set(id, el(id));
       return persistentElements.get(id);
@@ -106,7 +107,7 @@ globalThis.document = {
       const box = LAYER_BOXES.find(({ layer }) => layer === byLayer[1]);
       return box ? el("box", box) : null;
     }
-    throw new Error(`querySelector("${sel}") — the check cannot resolve this selector`);
+    throw new Error(`querySelector("${sel}"): the check cannot resolve this selector`);
   },
   createElement: () => el(),
   createTextNode: (text) => ({ textContent: text }),
@@ -158,6 +159,7 @@ const map = {
   setPaintProperty() {},
   getZoom: () => 12,
   getCanvas: () => el("canvas"),
+  queryRenderedFeatures: () => [],
   getBounds: () => ({
     getWest: () => -77, getSouth: () => 38, getEast: () => -76, getNorth: () => 40,
   }),

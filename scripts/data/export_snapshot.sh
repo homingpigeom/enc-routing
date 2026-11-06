@@ -25,7 +25,7 @@ ENVELOPE="ST_MakeEnvelope($W, $S, $E, $N, 4326)"
 rm -f "$OUT"
 echo "Region: $BBOX -> $OUT"
 
-# export_layer TABLE COLUMNS [WHERE] — column names must match
+# export_layer TABLE COLUMNS [WHERE]: column names must match
 # src/source/snapshot.rs. WHERE defaults to the region envelope.
 export_layer() {
     local table="$1" columns="$2" where="${3:-geom && $ENVELOPE}"

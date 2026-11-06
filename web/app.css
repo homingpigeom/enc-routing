@@ -77,7 +77,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); font-family: var(--
   .toast .spinner { animation-duration: 2.4s; }
 }
 
-/* Disclosures: the panels themselves (#info, #layers, #legend) and #advanced */
+/* Disclosures: the panels themselves (#info, #route, #layers, #legend) and #advanced */
 .panel summary {
   display: flex;
   align-items: center;
@@ -153,7 +153,8 @@ details[open] > summary::after { content: "\2212"; }
 #info p { margin: 0 0 8px; color: var(--text-dim); }
 
 /* Route */
-#route { top: 24px; left: 24px; display: flex; align-items: flex-start; gap: 16px; }
+#route { top: 24px; left: 24px; }
+#route .route-body { display: flex; align-items: flex-start; gap: 16px; }
 #route .route-main { width: 210px; flex: none; }
 #route .row { justify-content: space-between; }
 #route .hint { margin-top: 6px; }
@@ -215,8 +216,8 @@ details[open] > summary::after { content: "\2212"; }
    column, leaving no empty space beside the route fields. The width is pinned
    because a closed <details> still lets its hidden rows drive the flex
    container's intrinsic width. */
-#route:has(#advanced:not([open])) { flex-direction: column; gap: 6px; }
-#route:has(#advanced:not([open])) #advanced { width: 210px; }
+#route .route-body:has(#advanced:not([open])) { flex-direction: column; gap: 6px; }
+#route .route-body:has(#advanced:not([open])) #advanced { width: 210px; }
 #advanced .row { margin-top: 5px; }
 
 #route button {
@@ -346,3 +347,59 @@ details[open] > summary::after { content: "\2212"; }
   cursor: pointer;
 }
 .harbor-popup button:hover { background: rgba(var(--accent), 0.25); }
+
+/* Responsive */
+@media (max-width: 1000px) {
+  #route .note { width: calc(100vw - 300px); columns: 2; }
+}
+@media (max-width: 720px) {
+  .info:focus-within .note { display: block; }
+  .note,
+  #route .note,
+  #layers .title.search .note {
+    position: fixed;
+    inset: auto 8px 8px 8px;
+    width: auto;
+    max-height: 60vh;
+    overflow-y: auto;
+    columns: 1;
+  }
+
+  /* Leave the right edge to the map's zoom control. */
+  #route {
+    inset: 8px 50px auto 8px;
+    padding: 8px 10px;
+    max-height: 40vh;
+    max-height: 40dvh;
+    overflow-y: auto;
+  }
+  #route .route-body { flex-direction: column; gap: 6px; }
+  #route .route-body:has(#advanced:not([open])) #advanced { width: auto; }
+  #route .route-main,
+  #advanced { width: auto; }
+  #route .hint { display: none; }
+  #route .coordinate-field { margin: 3px 0; }
+
+  /* Fields span the panel; Draft and the buttons share a row. */
+  #route .route-main { display: grid; grid-template-columns: 1fr 1fr; column-gap: 8px; }
+  #route .route-main > * { grid-column: 1 / -1; }
+  #route .route-main > .row,
+  #route .route-main > .route-actions { grid-column: auto; }
+  #route .route-actions button { margin-top: 0; }
+
+  #info { inset: auto auto 88px 8px; width: auto; max-width: calc(100vw - 16px); }
+  #layers { inset: auto 8px 32px auto; max-width: calc(100vw - 16px); }
+  #legend { inset: auto auto 32px 8px; max-width: calc(100vw - 16px); }
+  #info[open], #layers[open], #legend[open] { z-index: 5; }
+  #layers-body { max-height: 50vh; max-height: 50dvh; }
+  #legend-body { grid-template-columns: 1fr; gap: 8px; max-height: 50vh; overflow-y: auto; }
+}
+@media (pointer: coarse) {
+  #route button,
+  #menu button { min-height: 36px; }
+  #route .waypoint-remove { width: 36px; }
+  #route input.num,
+  #route input.coordinate { font-size: 16px; padding: 6px 8px; }
+  .panel .row { min-height: 28px; }
+  .info { width: 22px; height: 22px; }
+}

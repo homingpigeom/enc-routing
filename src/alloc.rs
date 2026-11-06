@@ -74,7 +74,7 @@ pub fn peak_bytes() -> usize {
 /// had been live here. For work done on a different thread (e.g. one scoped
 /// thread per route leg) whose own peak was measured there with
 /// `reset_peak`/`peak_bytes` and needs to be reflected in the orchestrating
-/// thread's total. Does not touch `CURRENT` — this only affects what
+/// thread's total. Does not touch `CURRENT`: this only affects what
 /// `peak_bytes` reports, not future dealloc accounting on this thread.
 pub fn add_external_peak(bytes: usize) {
     CURRENT.with(|current| {

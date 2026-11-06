@@ -22,7 +22,7 @@ pub type CenterlineEdge = [LonLat; 2];
 ///
 /// The label is carried from the database rather than recomputed here, so it
 /// stays the same across requests and across the tile boundaries a bbox query
-/// crosses — the whole reason `/centerline` can promise whole components.
+/// crosses. That is what lets `/centerline` promise whole components.
 #[derive(Clone, Copy)]
 pub struct LabeledCenterlineEdge {
     pub label: i64,
@@ -78,7 +78,7 @@ impl CenterlineNetwork {
         }
         // No pair of anchors can span more than the route itself, so a route
         // shorter than the minimum can never yield a replacement. Bailing here
-        // skips the anchor sampling — and the log line — for every sliver.
+        // skips the anchor sampling, and the log line, for every sliver.
         if polyline_len(route) < MIN_REPLACED_SPAN_M {
             return None;
         }

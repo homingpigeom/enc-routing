@@ -29,7 +29,10 @@ of these attempts.
 
 Very large grids are coarsened to at most 1,000,000 cells, and say so when they
 are. A guided pass lays its grid over the ribbon rather than the whole request
-area. A cell is blocked when its centre is in a chart obstacle. Every move
+area, and tests a cell against the ribbon only when the search first reaches
+it. The ribbon test looks up nearby coarse-route segments in an R-tree rather
+than measuring against all of them. On a 330 km route, testing every cell up
+front against every segment cost 1.1 s; now it costs about 10 ms. A cell is blocked when its centre is in a chart obstacle. Every move
 between cells is checked against an R-tree of obstacle boundary segments. See
 [Collision tests](#collision-tests) for how both checks are indexed.
 
@@ -48,7 +51,7 @@ sections, and map-matching a grid-produced channel run onto the centerline.
 Decides which safe route **wins**.
 
 **Route along centerlines** (`"centerline_nodes"`): puts the centerlines into
-the search itself. Decides which routes **exist** — a channel narrower than
+the search itself. Decides which routes **exist**: a channel narrower than
 the cell spacing has no lattice node to expand. With the discount off, such
 channels stay navigable; the route takes the shortest line through them
 instead of hugging the fairway.
@@ -66,7 +69,7 @@ that is not the cheapest.
 ### Centerlines in the search
 
 A lattice cannot connect through a channel narrower than its own spacing: no
-cell centre lands in the water. Smaller cells don't fix this — the cell budget
+cell centre lands in the water. Smaller cells don't fix this: the cell budget
 caps how fine the grid gets, and the cap tightens as the corridor grows. On
 the Elizabeth River a request for 40 m cells is served at 46 m, against a
 channel that necks down to 19 m.
@@ -76,7 +79,7 @@ down the middle of a channel at any width.
 
 ```text
    ·  ·  ·  ·  ·        grid cells (open water)
-    \ |                 connector — collision-checked, like any edge
+    \ |                 connector, collision-checked like any edge
      ●──●──●──●──●      centerline vertices and edges
                 \
    ·  ·  ·  ·  ·  ·
@@ -102,7 +105,7 @@ centerline, not to a lattice cell attaching to or leaving one.
 
 Centerline endpoints are joined into one junction when they fall within 5 m of
 each other. `ST_ApproximateMedialAxis` emits branch tips that are near- but not
-exactly coincident — across one Elizabeth River corridor the gaps ran from 2 mm
+exactly coincident. Across one Elizabeth River corridor the gaps ran from 2 mm
 to 4.8 m, splitting 86 of 220 junctions.
 
 ### Why hierarchical A*
@@ -120,7 +123,7 @@ post-processing map matching.
 
 A*'s route is lowest-cost through the selected cells and search bounds, not
 necessarily globally best in continuous space. Knobs: smaller `grid_cell_m`
-for detail, wider `corridor` for a larger detour — both increase work
+for detail, wider `corridor` for a larger detour; both increase work
 predictably. Same charts and settings give the same result and debug geometry.
 
 When search debugging is enabled, the HTTP response contains:
@@ -178,13 +181,13 @@ local edge density, not total vertex count:
 
 Two details make the count correct. Crossings are tallied **per polygon**:
 pooling them would let two overlapping obstacles cancel out and report open
-water. And the y-comparison is **half-open** — an edge counts only when
-`(start.y > y) != (end.y > y)` — so a ray passing exactly through a vertex
+water. And the y-comparison is **half-open** (an edge counts only when
+`(start.y > y) != (end.y > y)`), so a ray passing exactly through a vertex
 counts it once rather than twice, and horizontal edges are never counted.
 
 Channel classification decomposes the same way. A cell meets a zone when the
-zone's boundary passes through the cell box, or — when the box sits wholly
-inside the zone and no boundary is nearby — when its centre is inside:
+zone's boundary passes through the cell box, or, when the box sits wholly
+inside the zone and no boundary is nearby, when its centre is inside:
 
 ```text
   boundary through the box        box inside the zone
@@ -195,16 +198,18 @@ inside the zone and no boundary is nearby — when its centre is inside:
    ╱  zone edge                  ╰───────────────────╯
 ```
 
-Keeps the original "touches" semantics exactly — cell-centre-only testing
+Keeps the original "touches" semantics exactly: cell-centre-only testing
 would let a fairway narrower than the cell fall between centres and vanish
 from the cost field.
 
 Edge clearance between two cells was already indexed this way: 281 ns versus
-40.6 µs for containment, same charts.
+40.6 µs for containment, same charts. Splitting a step at the channel
+boundaries it crosses (`edge_sections`) uses the same segment index: on a
+3,000-vertex fairway a crossing step costs 1.2 µs instead of 28.4 µs.
 
 One deliberate difference from `Polygon::contains`: a point lying exactly on a
 boundary is "outside" for `contains`, while parity counting is undefined there.
-The case has zero measure — a cell centre landing precisely on a chart vertex —
+The case has zero measure (a cell centre landing precisely on a chart vertex),
 and a differential test pins the rest, asserting the two agree across convex,
 concave, holed and spiked polygons over a dense lattice of points.
 
@@ -216,7 +221,7 @@ came from.
 
 Map-matching below has nothing to do where the search already placed the
 route on a centerline. It still runs for channel sections the lattice
-produced on its own — whether no centerline covers that water, or one does
+produced on its own, whether no centerline covers that water, or one does
 but the search took the lattice anyway.
 
 ### Centerline graph
@@ -270,20 +275,26 @@ shorter leg.
 ## Logging
 
 INFO carries one line per stage: the request, chart loading on a cache miss,
-the centerline edge count, and the planned route. Per-display-segment
-lengths, per-pass search timing, centerline matching, and channel cleanup are
-DEBUG.
+the centerline edge count, and the planned route. Per-pass search timing,
+centerline matching, and channel cleanup are DEBUG.
 
 Library modules do not log at INFO about a route; `enc-routing` and
 `enc-routing-server` each print `RouteResult::summary()` once. Stage timing is
 reported at INFO when `--timing` (server) is given or unless `--timing false`
 (CLI) is, and at DEBUG otherwise.
 
-Cell classification and grid-edge clearance are measured inside the A* loop
-and reported as a breakdown of it. Classification splits into obstacle tests
-(`is_collision`, a point ray-cast against merged land and depth polygons) and
-channel tests (`cell_touches_channel`, a cell-rectangle against fairway
-polygons), each with a per-check mean.
+Cell classification, grid-edge clearance, and channel-edge pricing are
+measured inside the A* loop and reported as a breakdown of it. Classification
+splits into obstacle tests (`is_collision`, a point ray-cast against merged
+land and depth polygons) and channel tests (`cell_touches_channel`, a
+cell-rectangle against fairway polygons); channel-edge tests
+(`edge_stays_in_channel`) decide whether a step into channel water gets the
+discount. Each is reported with a per-check mean. Finishing reports
+open-water shortcutting and tightening separately; channel cleanup is one
+figure that includes its own shortcutting, tightening, and rounding.
+
+Every log line emitted while planning a request carries its `[route-N]` tag,
+including lines from the per-leg planning threads.
 
 ## Chart data
 

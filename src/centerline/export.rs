@@ -18,7 +18,7 @@ use crate::geometry::haversine_m;
 /// with room to show a label and the least likely to be a tiny stub.
 ///
 /// The caller is expected to have already fetched whole components for the
-/// requested bbox — this only caps how much of that comes back. Above
+/// requested bbox; this only caps how much of that comes back. Above
 /// `max_edges` the collection is cut short and marked `truncated`, because one
 /// component can span a whole estuary and an uncapped response is unbounded.
 pub fn to_geojson(edges: &[LabeledCenterlineEdge], max_edges: usize) -> String {

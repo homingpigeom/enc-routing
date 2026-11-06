@@ -139,8 +139,8 @@ The route is written to `out/path.geojson`.
   beyond the default 25% margin.
 - `--timing false` drops the stage-timing summary from the output.
 
-Logging is one line per stage at INFO. `RUST_LOG=debug` adds the per-segment
-breakdown, per-pass search timing, and centerline matching detail; it leaves
+Logging is one line per stage at INFO. `RUST_LOG=debug` adds per-pass search
+timing and centerline matching detail; it leaves
 SQL statements out unless `RUST_LOG` names `sqlx` as well.
 
 ## Server and map
@@ -192,9 +192,10 @@ per request. The remaining flags are `--listen` (`0.0.0.0:3000`),
 `--static-dir` (`web`), and `--tiles-dir` (`data`).
 
 Each request logs one INFO line per stage: the request, chart loading on a
-cache miss, the centerline edge count, and the planned route. Pass `--timing`
-to add the stage breakdown, or use `RUST_LOG=debug` for that plus the
-per-segment breakdown.
+cache miss, the centerline edge count, and the planned route with the
+request's total time. Pass `--timing`
+to add the stage breakdown, or use `RUST_LOG=debug` for that plus
+matching and cleanup detail.
 
 ## Viewer tiles
 

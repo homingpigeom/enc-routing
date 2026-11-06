@@ -141,7 +141,7 @@ for f in "${files[@]}"; do
     done
 done
 if [[ -n "${missing// /}" ]]; then
-    echo "Note: no cell contained${missing% } — those tables were not created"
+    echo "Note: no cell contained${missing% }; those tables were not created"
 fi
 
 # Phase 2: the rest, in parallel.

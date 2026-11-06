@@ -33,101 +33,103 @@
     because its centerline is.
   </p>
   <p>
-    Right-click to drop a start and a destination, then drag either to re-plan.
+    Right-click (or tap the map) to drop a start and a destination, then drag either to re-plan.
   </p>
 </details>
-<div id="route" class="panel">
-  <div class="route-main">
-    <div class="title">Route</div>
-    <label class="coordinate-field">
-      <span>Start</span>
-      <input id="route-start" class="coordinate" type="text" list="harbor-datalist"
-             autocomplete="off" spellcheck="false" placeholder="marina name or -76.17,37.09">
-    </label>
-    <div id="route-waypoint-list"></div>
-    <button id="route-waypoint-add" class="waypoint-add" type="button">+ Add waypoint</button>
-    <label class="coordinate-field">
-      <span>Destination</span>
-      <input id="route-destination" class="coordinate" type="text" list="harbor-datalist"
-             autocomplete="off" spellcheck="false" placeholder="marina name or -76.46,37.01">
-    </label>
-    <label class="row">Draft (m)
-      <input id="draft" class="num" type="text" inputmode="decimal" value="1.5" data-min="0.1" data-max="30">
-    </label>
-    <div class="hint">Type a marina name or coordinates, click one on the map, or right-click to add a waypoint. Drag any marker to re-plan.</div>
+<details id="route" class="panel" open>
+  <summary>Route</summary>
+  <div class="route-body">
+    <div class="route-main">
+      <label class="coordinate-field">
+        <span>Start</span>
+        <input id="route-start" class="coordinate" type="text" list="harbor-datalist"
+               autocomplete="off" spellcheck="false" placeholder="marina name or -76.17,37.09">
+      </label>
+      <div id="route-waypoint-list"></div>
+      <button id="route-waypoint-add" class="waypoint-add" type="button">+ Add waypoint</button>
+      <label class="coordinate-field">
+        <span>Destination</span>
+        <input id="route-destination" class="coordinate" type="text" list="harbor-datalist"
+               autocomplete="off" spellcheck="false" placeholder="marina name or -76.46,37.01">
+      </label>
+      <label class="row">Draft (m)
+        <input id="draft" class="num" type="text" inputmode="decimal" value="1.5" data-min="0.1" data-max="30">
+      </label>
+      <div class="hint">Type a marina name or coordinates, click one on the map, or right-click to add a waypoint. Drag any marker to re-plan.</div>
 
-    <div class="route-actions">
-      <button id="route-fetch" type="button">Fetch route</button>
-      <button id="route-clear" type="button">Clear</button>
+      <div class="route-actions">
+        <button id="route-fetch" type="button">Fetch route</button>
+        <button id="route-clear" type="button">Clear</button>
+      </div>
+      <div id="route-distance" class="distance"></div>
     </div>
-    <div id="route-distance" class="distance"></div>
-  </div>
-  <details id="advanced" open>
-    <summary>Advanced<span class="info">i<span class="note">
-        <div class="topic"><b>Use charted channels</b>
-        <i>Turns on everything that treats a fairway or dredged area as
-            special, and does three things: makes channel water cheaper to
-            cross so the route favours it; splits the result into channel and
-            open-water sections; and snaps any channel run the grid produced
-            on its own onto the charted centerline. It changes route cost, and
-            the safety checks are the same either way. With this off, channel
-            water costs the same as any other and the route takes the shortest
-            safe line.</i></div>
-        <div class="topic"><b>Clean matched channels</b>
-        <i>Simplifies and rounds channel sections only where the result stays
-            inside the charted channel and clear of obstacles. It uses the
-            Corner radius setting when Smooth corners is enabled.</i></div>
-        <div class="topic"><b>Route along centerlines</b>
-        <i>Independent of the setting above, and about <em>connectivity</em>
-            rather than cost or finishing. The grid cannot cross a channel narrower than its own cell spacing:
-            no cell centre lands in the water, so there is nothing to route
-            through. This puts the charted centerlines into the search itself
-            so a channel of any width can carry the route. With it off the grid
-            searches alone, which in a narrow channel usually means no route at
-            all. Centerlines are checked against your draft like any other
-            water, so this never permits depth the vessel cannot take.</i></div>
-        <div class="topic"><b>Show search</b>
-        <i>Also return grid lines, preferred channel cells, expanded A* steps,
-            and the raw grid route. This can be large for a fine grid.</i></div>
-        <div class="topic"><b>Corridor (0.05–1)</b>
-        <i>Extra grid width as a fraction of route length. Too tight can close
-            a real detour; too wide creates many unnecessary cells.</i></div>
-        <div class="topic"><b>Grid (40–500 m)</b>
-        <i>Distance between grid-cell centres. Smaller follows narrow channels
-            more closely but takes longer and returns more search geometry.</i></div>
-        <div class="topic"><b>Tighten shortcuts</b>
-        <i>A second shortcutting pass: the shortened route is re-sampled every
-            2 km and the shortest chain of safe edges between those samples is
-            taken. The greedy first pass can commit to a jump that rules out a
-            longer one after it, which this recovers. The same obstacle and
-            channel checks apply, so the result is never longer than the first
-            pass and never less safe.</i></div>
-        <div class="topic"><b>Smooth corners / Corner radius (0–2000 m)</b>
-        <i>Rounds each corner in proportion to how sharp it is; a gentle bend
-            is left alone. The radius says how much of the corner is eased, not
-            how tightly the vessel may turn.</i></div>
-        <i class="note-footer">Out-of-range values are
-            clamped when the field loses focus.</i>
-      </span></span>
-    </summary>
-    <label class="row check" title="Treat fairways and dredged areas as special: cheaper to cross, split out as their own sections, and snapped to the charted centerline."><input id="p-channels" type="checkbox" checked> Use charted channels</label>
-    <label class="row check" title="Simplify and round channel sections only where the result stays inside the charted channel and clear of obstacles."><input id="p-channel-cleanup" type="checkbox" checked> Clean matched channels</label>
-    <label class="row check" title="Connectivity: search the charted centerlines too, so a channel narrower than one grid cell can still carry the route."><input id="p-centerline-nodes" type="checkbox" checked> Route along centerlines</label>
-    <label class="row check" title="Grid lines, channel-preferred cells, expanded A* steps, and the raw grid route. Fine grids can be large."><input id="p-debug" type="checkbox" checked> Show search</label>
-    <label class="row check" title="Ease sharp, safe corners after route shortening. This does not impose a vessel turn limit."><input id="p-smooth" type="checkbox" checked> Smooth corners</label>
-    <label class="row check" title="After shortcutting, re-sample the result and look for a shorter chain between the samples. Only ever shortens the route or leaves it as is."><input id="p-tighten" type="checkbox" checked> Tighten shortcuts</label>
+    <details id="advanced" open>
+      <summary>Advanced<span class="info" tabindex="0">i<span class="note">
+          <div class="topic"><b>Use charted channels</b>
+          <i>Turns on everything that treats a fairway or dredged area as
+              special, and does three things: makes channel water cheaper to
+              cross so the route favours it; splits the result into channel and
+              open-water sections; and snaps any channel run the grid produced
+              on its own onto the charted centerline. It changes route cost, and
+              the safety checks are the same either way. With this off, channel
+              water costs the same as any other and the route takes the shortest
+              safe line.</i></div>
+          <div class="topic"><b>Clean matched channels</b>
+          <i>Simplifies and rounds channel sections only where the result stays
+              inside the charted channel and clear of obstacles. It uses the
+              Corner radius setting when Smooth corners is enabled.</i></div>
+          <div class="topic"><b>Route along centerlines</b>
+          <i>Independent of the setting above, and about <em>connectivity</em>
+              rather than cost or finishing. The grid cannot cross a channel narrower than its own cell spacing:
+              no cell centre lands in the water, so there is nothing to route
+              through. This puts the charted centerlines into the search itself
+              so a channel of any width can carry the route. With it off the grid
+              searches alone, which in a narrow channel usually means no route at
+              all. Centerlines are checked against your draft like any other
+              water, so this never permits depth the vessel cannot take.</i></div>
+          <div class="topic"><b>Show search</b>
+          <i>Also return grid lines, preferred channel cells, expanded A* steps,
+              and the raw grid route. This can be large for a fine grid.</i></div>
+          <div class="topic"><b>Corridor (0.05–1)</b>
+          <i>Extra grid width as a fraction of route length. Too tight can close
+              a real detour; too wide creates many unnecessary cells.</i></div>
+          <div class="topic"><b>Grid (40–500 m)</b>
+          <i>Distance between grid-cell centres. Smaller follows narrow channels
+              more closely but takes longer and returns more search geometry.</i></div>
+          <div class="topic"><b>Tighten shortcuts</b>
+          <i>A second shortcutting pass: the shortened route is re-sampled every
+              2 km and the shortest chain of safe edges between those samples is
+              taken. The greedy first pass can commit to a jump that rules out a
+              longer one after it, which this recovers. The same obstacle and
+              channel checks apply, so the result is never longer than the first
+              pass and never less safe.</i></div>
+          <div class="topic"><b>Smooth corners / Corner radius (0–2000 m)</b>
+          <i>Rounds each corner in proportion to how sharp it is; a gentle bend
+              is left alone. The radius says how much of the corner is eased, not
+              how tightly the vessel may turn.</i></div>
+          <i class="note-footer">Out-of-range values are
+              clamped when the field loses focus.</i>
+        </span></span>
+      </summary>
+      <label class="row check" title="Treat fairways and dredged areas as special: cheaper to cross, split out as their own sections, and snapped to the charted centerline."><input id="p-channels" type="checkbox" checked> Use charted channels</label>
+      <label class="row check" title="Simplify and round channel sections only where the result stays inside the charted channel and clear of obstacles."><input id="p-channel-cleanup" type="checkbox" checked> Clean matched channels</label>
+      <label class="row check" title="Connectivity: search the charted centerlines too, so a channel narrower than one grid cell can still carry the route."><input id="p-centerline-nodes" type="checkbox" checked> Route along centerlines</label>
+      <label class="row check" title="Grid lines, channel-preferred cells, expanded A* steps, and the raw grid route. Fine grids can be large."><input id="p-debug" type="checkbox" checked> Show search</label>
+      <label class="row check" title="Ease sharp, safe corners after route shortening. This does not impose a vessel turn limit."><input id="p-smooth" type="checkbox" checked> Smooth corners</label>
+      <label class="row check" title="After shortcutting, re-sample the result and look for a shorter chain between the samples. Only ever shortens the route or leaves it as is."><input id="p-tighten" type="checkbox" checked> Tighten shortcuts</label>
 
-    <label class="row" title="Extra grid width as a fraction of route length.">
-      Corridor <input id="p-corridor" class="num" type="text" inputmode="decimal" value="0.75" data-min="0.05" data-max="1">
-    </label>
-    <label class="row" title="Distance between grid-cell centres. Smaller is more detailed but slower.">
-      Grid (m) <input id="p-grid" class="num" type="text" inputmode="decimal" value="100" data-min="40" data-max="500">
-    </label>
-    <label class="row" title="Requested radius for safe corner easing, in metres. It is not a vessel turn limit or a clearance margin.">
-      Corner radius (m) <input id="p-corner" class="num" type="text" inputmode="decimal" value="500" data-min="0" data-max="2000">
-    </label>
-  </details>
-</div>
+      <label class="row" title="Extra grid width as a fraction of route length.">
+        Corridor <input id="p-corridor" class="num" type="text" inputmode="decimal" value="0.75" data-min="0.05" data-max="1">
+      </label>
+      <label class="row" title="Distance between grid-cell centres. Smaller is more detailed but slower.">
+        Grid (m) <input id="p-grid" class="num" type="text" inputmode="decimal" value="100" data-min="40" data-max="500">
+      </label>
+      <label class="row" title="Requested radius for safe corner easing, in metres. It is not a vessel turn limit or a clearance margin.">
+        Corner radius (m) <input id="p-corner" class="num" type="text" inputmode="decimal" value="500" data-min="0" data-max="2000">
+      </label>
+    </details>
+  </div>
+</details>
 <div id="route-toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 <datalist id="harbor-datalist"></datalist>
 
@@ -148,7 +150,7 @@
     <label class="row" title="Prebuilt channel centerlines, coloured and labelled by the component they belong to."><input type="checkbox" id="centerline-box" data-layer="centerline-edges,centerline-labels"> Channel centerline</label>
     <div id="centerline-hint" class="hint" hidden>Zoom in to load the channel centerline.</div>
     <div class="title search">
-      <span>Search<span class="info">i<span class="note">
+      <span>Search<span class="info" tabindex="0">i<span class="note">
         <div class="topic"><b>Grid bounds</b>
         <i>The dark-blue outline is the request area. Each pass below has its own
             grid: guided fine passes show only the ribbon A* was allowed to use.</i></div>

@@ -10,7 +10,7 @@ use super::model::{ChannelIndex, Obstacle, ObstacleBoundary, ObstacleIndex};
 ///
 /// Only the edges near the ray are fetched from `boundaries`, so the cost is
 /// set by the local edge density rather than by the polygon's total vertex
-/// count — the whole reason this exists instead of `Polygon::contains`, which
+/// count. That is why this exists instead of `Polygon::contains`, which
 /// walks every vertex and cost ~40µs on merged ENC polygons.
 fn ray_crossings_odd(
     point: LonLat,
@@ -95,7 +95,7 @@ pub fn in_channel(point: LonLat, channels: &ChannelIndex) -> bool {
 /// Whether the box from `lower` to `upper` meets any channel zone.
 ///
 /// A box meets a zone when the zone's boundary runs through it, or when the box
-/// sits wholly inside the zone — in which case no boundary is nearby and the
+/// sits wholly inside the zone, in which case no boundary is nearby and the
 /// centre decides it.
 pub fn rect_touches_channel(lower: LonLat, upper: LonLat, channels: &ChannelIndex) -> bool {
     let envelope = AABB::from_corners(lower, upper);

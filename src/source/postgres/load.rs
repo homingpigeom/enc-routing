@@ -25,7 +25,7 @@ pub async fn load_obstacles(pool: &PgPool, bbox: &BBox, draft_m: f64) -> Result<
         .await?;
         if !exists {
             anyhow::bail!(
-                "{table} does not exist — run scripts/data/merge_bands.sh \
+                "{table} does not exist; run scripts/data/merge_bands.sh \
                  first. Routing against the raw tables would let coarse chart \
                  bands close off navigable water."
             );

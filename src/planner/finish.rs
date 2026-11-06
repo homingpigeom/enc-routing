@@ -10,7 +10,7 @@ use crate::{
     enc::{ChannelIndex, ObstacleIndex},
     geometry::append_points,
     grid::GridConfig,
-    smooth::{bezier_path, clean_channel_path, shorten_path, smooth_channel_path},
+    smooth::{bezier_path, clean_channel_path, shorten_path, smooth_channel_path, tighten_path},
 };
 
 pub(super) fn replace_channel_zigzags(
@@ -86,6 +86,7 @@ pub(super) struct ChannelFinishTiming {
 #[derive(Clone, Copy, Default)]
 pub(super) struct OpenWaterTiming {
     pub(super) shortening: Duration,
+    pub(super) tightening: Duration,
     pub(super) bezier_smoothing: Duration,
 }
 
@@ -122,8 +123,16 @@ pub(super) fn shorten_between_centerlines(
             run
         } else {
             let shortening_started = Instant::now();
-            let shortened = shorten_path(&run, obstacles, config.tighten);
+            let shortened = shorten_path(&run, obstacles);
             timing.shortening += shortening_started.elapsed();
+            let shortened = if config.tighten {
+                let tightening_started = Instant::now();
+                let tightened = tighten_path(&shortened, obstacles);
+                timing.tightening += tightening_started.elapsed();
+                tightened
+            } else {
+                shortened
+            };
             if config.smooth {
                 let smoothing_started = Instant::now();
                 let smoothed = bezier_path(&shortened, obstacles, config.corner_radius_m);

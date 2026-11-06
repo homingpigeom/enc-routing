@@ -60,7 +60,7 @@ impl SnapshotSource {
         ] {
             if !table_exists(&pool, table).await? {
                 anyhow::bail!(
-                    "{path} has no {table} — re-export it with \
+                    "{path} has no {table}; re-export it with \
                      scripts/data/export_snapshot.sh after running the merge \
                      scripts. A snapshot without band priority resolved would \
                      let coarse chart bands close off navigable water."
@@ -71,7 +71,7 @@ impl SnapshotSource {
         let has_centerline = table_exists(&pool, "channel_centerline_edges").await?;
         if !has_centerline {
             log::warn!(
-                "{path} has no channel_centerline_edges — routing without \
+                "{path} has no channel_centerline_edges; routing without \
                  centerlines; re-export it with scripts/data/export_snapshot.sh"
             );
         }

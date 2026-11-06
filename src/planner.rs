@@ -166,7 +166,7 @@ impl RouteResult {
         let channel_count = channels.clone().count();
         let channel_m = channels.fold(0.0, |total, segment| total + polyline_len(&segment.points));
         format!(
-            "{:.1} km, {} waypoints, {:.1} km across {} channel section(s), {} display segment(s)",
+            "{:.1} km, {} points, {:.1} km across {} channel section(s), {} display segment(s)",
             polyline_len(&self.path) / 1000.0,
             self.path.len(),
             channel_m / 1000.0,
@@ -185,6 +185,7 @@ pub struct RouteTiming {
     pub map_matching: Duration,
     pub channel_cleanup: Duration,
     pub open_water_shortening: Duration,
+    pub open_water_tightening: Duration,
     pub bezier_smoothing: Duration,
     pub stitch: Duration,
     pub total: Duration,
@@ -251,6 +252,7 @@ pub fn plan(request: PlanRequest<'_, '_>) -> Result<RouteResult, PlanError> {
         map_matching: channel_finish.map_matching,
         channel_cleanup: channel_finish.cleanup,
         open_water_shortening: water_finish.shortening,
+        open_water_tightening: water_finish.tightening,
         bezier_smoothing: water_finish.bezier_smoothing,
         stitch,
         total: started.elapsed(),
@@ -268,7 +270,7 @@ pub fn plan(request: PlanRequest<'_, '_>) -> Result<RouteResult, PlanError> {
 
 /// Plans a route through an ordered sequence of required stops: `start`,
 /// then each of `waypoints` in order, then `destination`. Legs don't
-/// interact — each one's search keeps its own start and destination fixed at
+/// interact: each one's search keeps its own start and destination fixed at
 /// the exact input coordinate (see `node_point` in `grid::search`), and
 /// finishing (shortening/smoothing) never moves a leg's endpoint, so two legs
 /// sharing a waypoint always meet at the identical `LonLat` regardless of
@@ -313,6 +315,9 @@ pub fn plan_waypoints(
     // own capture if the orchestrating thread has one open, and hands its
     // features back to be merged in afterward.
     let was_capturing = crate::debug::capturing();
+    // The `[route-N]` log tag is thread-local as well, so each leg re-applies
+    // the orchestrating thread's request ID.
+    let request_id = crate::log_context::current_request_id();
 
     // One thread per leg. `thread::scope` blocks until every spawned thread
     // finishes, which is what lets these closures borrow `world`/
@@ -328,6 +333,7 @@ pub fn plan_waypoints(
                 .zip(&leg_bboxes)
                 .map(|(pair, leg_bbox)| {
                     scope.spawn(move || {
+                        let _request_scope = request_id.map(crate::log_context::request_scope);
                         let leg_world = PlanningWorld {
                             bbox: leg_bbox,
                             obstacles: world.obstacles,
@@ -410,6 +416,7 @@ pub fn plan_waypoints(
         timing.map_matching += leg.timing.map_matching;
         timing.channel_cleanup += leg.timing.channel_cleanup;
         timing.open_water_shortening += leg.timing.open_water_shortening;
+        timing.open_water_tightening += leg.timing.open_water_tightening;
         timing.bezier_smoothing += leg.timing.bezier_smoothing;
         timing.stitch += leg.timing.stitch;
         timing.total += leg.timing.total;
@@ -447,7 +454,7 @@ fn log_timing_summary(timing: &RouteTiming, grid: &crate::grid::GridRoute, wante
     // are included because the rate, not the total, says which test is slow.
     log::log!(
         level,
-        "Timing summary (planner): A* loop {:.1?} across {} pass(es), of which obstacle tests {:.1?} over {} cells ({:.1?} each), channel tests {:.1?} over {} cells ({:.1?} each), grid-edge clearance {:.1?} over {} checks ({:.1?} each); plus layout {:.1?} and endpoint links {:.1?}",
+        "Timing summary (planner): A* loop {:.1?} across {} pass(es), of which obstacle tests {:.1?} over {} cells ({:.1?} each), channel tests {:.1?} over {} cells ({:.1?} each), grid-edge clearance {:.1?} over {} checks ({:.1?} each), channel-edge tests {:.1?} over {} edges ({:.1?} each); plus layout {:.1?} and endpoint links {:.1?}",
         timing.grid_search,
         grid.passes.len(),
         grid.timing.obstacle_classification,
@@ -465,13 +472,16 @@ fn log_timing_summary(timing: &RouteTiming, grid: &crate::grid::GridRoute, wante
         grid.timing.edge_clearance,
         grid.timing.edge_checks,
         per_check(grid.timing.edge_clearance, grid.timing.edge_checks),
+        grid.timing.channel_edge,
+        grid.timing.channel_edge_checks,
+        per_check(grid.timing.channel_edge, grid.timing.channel_edge_checks),
         timing.grid_layout,
         timing.endpoint_attachment,
     );
     for pass in &grid.passes {
         log::log!(
             level,
-            "Timing summary (planner): {} A* loop {:.1?} ({} × {} cells at {:.0}m; {} expanded), of which obstacle tests {:.1?} over {} cells ({:.1?} each), channel tests {:.1?} over {} cells ({:.1?} each)",
+            "Timing summary (planner): {} A* loop {:.1?} ({} × {} cells at {:.0}m; {} expanded), of which obstacle tests {:.1?} over {} cells ({:.1?} each), channel tests {:.1?} over {} cells ({:.1?} each), channel-edge tests {:.1?} over {} edges ({:.1?} each)",
             pass.name,
             pass.timing.search,
             pass.columns,
@@ -490,15 +500,19 @@ fn log_timing_summary(timing: &RouteTiming, grid: &crate::grid::GridRoute, wante
                 pass.timing.channel_classification,
                 pass.timing.channel_checks
             ),
+            pass.timing.channel_edge,
+            pass.timing.channel_edge_checks,
+            per_check(pass.timing.channel_edge, pass.timing.channel_edge_checks),
         );
     }
     log::log!(
         level,
-        "Timing summary (planner): path split {:.1?}; channel map matching {:.1?}; channel cleanup {:.1?}; open-water shortcutting {:.1?}; Bézier smoothing {:.1?}; stitch {:.1?}; planner total {:.1?}",
+        "Timing summary (planner): path split {:.1?}; channel map matching {:.1?}; channel cleanup {:.1?}; open-water shortcutting {:.1?}; open-water tightening {:.1?}; Bézier smoothing {:.1?}; stitch {:.1?}; planner total {:.1?}",
         timing.channel_split,
         timing.map_matching,
         timing.channel_cleanup,
         timing.open_water_shortening,
+        timing.open_water_tightening,
         timing.bezier_smoothing,
         timing.stitch,
         timing.total,

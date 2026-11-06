@@ -174,7 +174,7 @@ export function setupRouting(map) {
       placeWaypoint(waypoint, point);
       requestRoute();
     } else {
-      // Added with no point (the panel button, not a map click) — focus it
+      // Added with no point (the panel button, not a map click): focus it
       // immediately so typing works without an extra click.
       input.focus();
     }
@@ -310,18 +310,30 @@ export function setupRouting(map) {
     place(kind, feature.geometry.coordinates, text);
   });
 
-  map.on("contextmenu", (e) => {
+  const openMenu = (e) => {
     menu.dataset.lng = e.lngLat.lng;
     menu.dataset.lat = e.lngLat.lat;
-    menu.style.left = `${e.point.x}px`;
-    menu.style.top = `${e.point.y}px`;
     menu.style.display = "block";
-  });
+    // Keep the menu on screen when the click lands near an edge.
+    menu.style.left = `${Math.max(0, Math.min(e.point.x, window.innerWidth - menu.offsetWidth))}px`;
+    menu.style.top = `${Math.max(0, Math.min(e.point.y, window.innerHeight - menu.offsetHeight))}px`;
+  };
+  map.on("contextmenu", openMenu);
 
   const hide = () => { menu.style.display = "none"; };
+  // Touch has no right-click and a long-press is hard to discover, so a tap on
+  // empty map opens the menu there. A tap on a marina opens its popup instead.
+  const tapOpensMenu = window.matchMedia("(pointer: coarse), (max-width: 720px)");
   map.on("movestart", hide);
-  map.on("click", hide);
-  document.addEventListener("click", (e) => { if (!menu.contains(e.target)) hide(); });
+  map.on("click", (e) => {
+    const onMarina = map.queryRenderedFeatures(e.point, { layers: ["harbor-points"] }).length > 0;
+    if (tapOpensMenu.matches && !onMarina) openMenu(e);
+    else hide();
+  });
+  // Map clicks are handled above; this closes the menu for clicks on other UI.
+  document.addEventListener("click", (e) => {
+    if (!menu.contains(e.target) && !map.getCanvas().contains(e.target)) hide();
+  });
 
   for (const btn of menu.querySelectorAll("button")) {
     btn.addEventListener("click", async () => {

@@ -233,7 +233,7 @@ pub fn probe_line(from: LonLat, to: LonLat, obstacles: &ObstacleIndex) {
     }
 
     if spans == 0 {
-        log::info!("  direct line is clear — the obstruction is off-axis");
+        log::info!("  direct line is clear; the obstruction is off-axis");
     } else {
         log::info!("  {spans} blocked span(s)");
     }

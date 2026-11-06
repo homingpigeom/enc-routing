@@ -1,4 +1,4 @@
-//! PostGIS-backed chart source — the server-side path.
+//! PostGIS-backed chart source, the server-side path.
 
 mod load;
 
@@ -19,7 +19,7 @@ impl PostgisSource {
         Ok(Self {
             pool: PgPool::connect(url)
                 .await
-                .context("connect to Postgres — is the database running?")?,
+                .context("connect to Postgres; is the database running?")?,
         })
     }
 

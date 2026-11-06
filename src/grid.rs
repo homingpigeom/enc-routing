@@ -74,6 +74,9 @@ pub struct GridTiming {
     pub channel_checks: usize,
     pub edge_clearance: Duration,
     pub edge_checks: usize,
+    /// `edge_stays_in_channel` calls made to price a step into channel water.
+    pub channel_edge: Duration,
+    pub channel_edge_checks: usize,
     pub search: Duration,
 }
 
@@ -201,7 +204,7 @@ mod tests {
     /// be usable in open water and refused where it would cross something the
     /// vessel cannot pass.
     ///
-    /// What stops it here is the edge check — a segment entering the bank has to
+    /// What stops it here is the edge check: a segment entering the bank has to
     /// cross its boundary. The destination check in the centerline expansion is
     /// defence in depth rather than the thing under test: every route onto a
     /// vertex already passes `is_collision` on the way in, so reaching a blocked

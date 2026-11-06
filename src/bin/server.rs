@@ -55,7 +55,7 @@ struct Args {
     /// Reject `/route` requests where any single leg (start to first
     /// waypoint, waypoint to waypoint, ..., last waypoint to destination)
     /// exceeds this, in kilometres. A server-enforced ceiling, not a
-    /// per-request default — it cannot be overridden in the request body.
+    /// per-request default: it cannot be overridden in the request body.
     #[arg(long, default_value_t = 300.0)]
     max_distance_km: f64,
 
@@ -196,13 +196,13 @@ async fn route_for_request(
     match planned {
         Ok(route) => {
             let output_started = Instant::now();
-            log_route_breakdown(&route);
             let body = if want_segments {
                 geojson::segments_with(&route.segments, &debug)
             } else {
                 geojson::line_string_with(&route.path, &debug)
             };
             let output_elapsed = output_started.elapsed();
+            log_route_breakdown(&route, request_started.elapsed());
             log_request_timing(
                 grid.timing,
                 &RequestTiming {
@@ -219,7 +219,10 @@ async fn route_for_request(
             Ok(([("content-type", "application/geo+json")], body).into_response())
         }
         Err(error) => {
-            log::warn!("Route request failed: {error}");
+            log::warn!(
+                "Route request failed after {:.1?}: {error}",
+                request_started.elapsed()
+            );
             log_request_timing(
                 grid.timing,
                 &RequestTiming {
@@ -272,7 +275,7 @@ fn log_request_timing(wanted: bool, timing: &RequestTiming<'_>) {
     };
     log::log!(
         level,
-        "Timing summary (request): total {:.1?} — setup {:.1?}; charts ({}) {:.1?}; centerline {:.1?}; planner {:.1?}; GeoJSON encoding {:.1?}; peak heap {:.1} MB",
+        "Timing summary (request): total {:.1?}: setup {:.1?}; charts ({}) {:.1?}; centerline {:.1?}; planner {:.1?}; GeoJSON encoding {:.1?}; peak heap {:.1} MB",
         timing.total,
         timing.setup,
         timing.chart_access,
@@ -284,8 +287,10 @@ fn log_request_timing(wanted: bool, timing: &RequestTiming<'_>) {
     );
 }
 
-fn log_route_breakdown(route: &enc_routing::RouteResult) {
-    log::info!("Route planned: {}", route.summary());
+/// `elapsed` is the whole request so far, response encoding included, so the
+/// INFO line carries the response time without `--timing`.
+fn log_route_breakdown(route: &enc_routing::RouteResult, elapsed: Duration) {
+    log::info!("Route planned in {elapsed:.1?}: {}", route.summary());
 
     // The stitched path and the display segments describe the same route, so a
     // mismatch is a stitching bug rather than something to print every time.
@@ -299,19 +304,6 @@ fn log_route_breakdown(route: &enc_routing::RouteResult) {
             "Route path and display segments disagree: {:.1} km stitched vs {:.1} km summed",
             finished_m / 1000.0,
             leg_m / 1000.0,
-        );
-    }
-
-    if !log::log_enabled!(log::Level::Debug) {
-        return;
-    }
-    for (index, segment) in route.segments.iter().enumerate() {
-        log::debug!(
-            "  step {}: {} — {:.2} km, {} points",
-            index + 1,
-            segment.label(),
-            polyline_len(&segment.points) / 1000.0,
-            segment.points.len(),
         );
     }
 }
@@ -378,7 +370,7 @@ const MAX_CENTERLINE_EDGES: usize = 20_000;
 /// viewer also enforces a zoom floor; this is the backstop for direct callers.
 const MAX_CENTERLINE_AREA_DEG2: f64 = 4.0;
 
-/// The prebuilt channel centerline around a map view, as GeoJSON — each edge
+/// The prebuilt channel centerline around a map view, as GeoJSON, each edge
 /// labeled with the database's `component` column.
 ///
 /// Returns whole connected components, so an edge is never cut at the view
@@ -396,7 +388,7 @@ async fn centerline_graph(
     if !(0.0..=MAX_CENTERLINE_AREA_DEG2).contains(&area) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            format!("view is {area:.1} deg2, limit is {MAX_CENTERLINE_AREA_DEG2} — zoom in"),
+            format!("view is {area:.1} deg2, limit is {MAX_CENTERLINE_AREA_DEG2}; zoom in"),
         ));
     }
 
@@ -459,7 +451,7 @@ async fn main() -> Result<()> {
 
     let listener = tokio::net::TcpListener::bind(&args.listen).await?;
     log::info!(
-        "Listening on {} — / from {}, /data from {}",
+        "Listening on {}: / from {}, /data from {}",
         args.listen,
         args.static_dir,
         args.tiles_dir,
@@ -519,13 +511,13 @@ mod tests {
 
     #[test]
     fn distance_beyond_limit_is_rejected() {
-        // Baltimore to roughly mid-Atlantic — about 500 km, over a 300 km limit.
+        // Baltimore to roughly mid-Atlantic, about 500 km, over a 300 km limit.
         assert!(check_distance(&[[-76.5, 39.2], [-70.0, 39.2]], 300.0).is_err());
     }
 
     #[test]
     fn distance_allows_many_legs_if_each_is_within_limit() {
-        // Five ~86 km legs (~430 km total) — fine, nothing sums them.
+        // Five ~86 km legs (~430 km total): allowed, since nothing sums them.
         let stops = [
             [-76.5, 39.2],
             [-75.5, 39.2],
