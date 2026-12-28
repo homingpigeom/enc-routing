@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::LonLat;
+use crate::{LonLat, channel_class::ChannelRates};
 
 mod layout;
 mod search;
@@ -13,39 +13,39 @@ pub use search::plan;
 #[derive(Clone, Copy)]
 pub struct GridConfig {
     pub cell_size_m: f64,
-    pub channel_cost: f64,
+    /// Cost per metre inside a channel, by what the channel is for.
+    pub channel_rates: ChannelRates,
     pub smooth: bool,
     pub corner_radius_m: f64,
     pub timing: bool,
-    /// Put prebuilt channel centerlines into the A* graph as nodes, rather
-    /// than only map-matching to them afterwards. A uniform lattice cannot
-    /// connect through a channel narrower than its own spacing; a centerline
-    /// can, at any width. On by default, and inert when no centerline is
-    /// available.
+    /// Use channel centerlines as A* nodes.
     pub centerline_nodes: bool,
-    /// After shortcutting, re-sample the result and solve for the shortest
-    /// chain between the samples, rather than keeping what the single greedy
-    /// pass produced. On by default: the result is never longer than the
-    /// greedy one.
+    /// Shorten the route a second time (`smooth::tighten_path`).
     pub tighten: bool,
+    /// Waypoints: a straight leg may cost this fraction more than the stretch
+    /// it replaces.
+    pub simplify: f64,
+    /// Waypoints: preferred shortest leg, in metres.
+    pub min_leg_m: f64,
 }
 
 impl Default for GridConfig {
     fn default() -> Self {
         Self {
             cell_size_m: 100.0,
-            channel_cost: 0.20,
+            channel_rates: ChannelRates::default(),
             smooth: true,
             corner_radius_m: 500.0,
             timing: false,
             centerline_nodes: true,
             tighten: true,
+            simplify: 0.05,
+            min_leg_m: 460.0,
         }
     }
 }
 
-/// A finished grid route. Per-pass geometry and counts live in `passes`;
-/// `timing` is their sum.
+/// A finished grid route. `timing` is the sum over `passes`.
 pub struct GridRoute {
     pub path: Vec<LonLat>,
     /// Parallel to `path`: whether each point came from a charted centerline.
@@ -74,7 +74,7 @@ pub struct GridTiming {
     pub channel_checks: usize,
     pub edge_clearance: Duration,
     pub edge_checks: usize,
-    /// `edge_stays_in_channel` calls made to price a step into channel water.
+    /// `edge_channel_class` calls made to price a step into channel water.
     pub channel_edge: Duration,
     pub channel_edge_checks: usize,
     pub search: Duration,
@@ -86,9 +86,11 @@ mod tests {
 
     use super::*;
     use crate::{
+        channel_class::ChannelClass,
         debug,
         enc::{BBox, collision::is_collision},
-        test_support::{channel_index, obstacle_index},
+        geometry::interpolate,
+        test_support::{channel_index, classed_channel_index, obstacle_index},
     };
 
     fn bbox() -> BBox {
@@ -146,7 +148,7 @@ mod tests {
         ]]);
         let config = GridConfig {
             cell_size_m: 500.0,
-            channel_cost: 0.01,
+            channel_rates: ChannelRates::uniform(0.01),
             ..GridConfig::default()
         };
 
@@ -200,21 +202,15 @@ mod tests {
         );
     }
 
-    /// These two tests pin the draft check on centerlines: the same centerline must
-    /// be usable in open water and refused where it would cross something the
-    /// vessel cannot pass.
-    ///
-    /// What stops it here is the edge check: a segment entering the bank has to
-    /// cross its boundary. The destination check in the centerline expansion is
-    /// defence in depth rather than the thing under test: every route onto a
-    /// vertex already passes `is_collision` on the way in, so reaching a blocked
-    /// vertex without crossing a boundary should not be possible. Removing that
-    /// check leaves these tests passing, which is worth knowing before trusting
-    /// them to cover it.
+    /// A straight centerline across the search area.
     fn straight_centerline() -> crate::CenterlineNetwork {
-        let points: Vec<crate::LonLat> =
-            (0..=16).map(|i| [0.01 + i as f64 * 0.005, 0.05]).collect();
-        crate::CenterlineNetwork::new(points.windows(2).map(|w| [w[0], w[1]]).collect())
+        let points: Vec<LonLat> = (0..=16).map(|i| [0.01 + i as f64 * 0.005, 0.05]).collect();
+        crate::CenterlineNetwork::new(
+            points
+                .windows(2)
+                .map(|w| ([w[0], w[1]], ChannelClass::General))
+                .collect(),
+        )
     }
 
     fn centerline_config() -> GridConfig {
@@ -254,8 +250,7 @@ mod tests {
 
     #[test]
     fn a_centerline_does_not_punch_through_an_obstacle() {
-        // A bank straddling the centerline, spanning the whole search area so no
-        // lattice detour exists either.
+        // A bank across the centerline and the whole search area.
         let obstacles = obstacle_index(vec![polygon![
             (x: 0.040, y: -0.01),
             (x: 0.060, y: -0.01),
@@ -281,11 +276,8 @@ mod tests {
         );
     }
 
-    /// A centerline bowed 10% longer than the straight line, inside a channel that
-    /// covers the whole area. At 0.18 per metre against the lattice's 0.20 it is
-    /// the cheaper route, but only an admissible heuristic finds it: priced at
-    /// 0.20, every centerline node's estimate exceeds the straight lattice chain's
-    /// and the destination is popped before the centerline is expanded.
+    /// A centerline 10% longer than the straight line, inside a general channel.
+    /// It is cheaper per metre, so the route should follow it.
     #[test]
     fn the_cheaper_centerline_wins_over_a_straight_lattice_route() {
         let obstacles = obstacle_index(Vec::new());
@@ -298,18 +290,16 @@ mod tests {
         ]]);
         let (start, destination) = ([0.01, 0.05], [0.09, 0.05]);
         let apex = [0.05, 0.05 + (0.044_f64.powi(2) - 0.04_f64.powi(2)).sqrt()];
-        let interpolate = |from: crate::LonLat, to: crate::LonLat, t: f64| {
-            [
-                from[0] + (to[0] - from[0]) * t,
-                from[1] + (to[1] - from[1]) * t,
-            ]
-        };
-        let points: Vec<crate::LonLat> = (0..=16)
+        let points: Vec<LonLat> = (0..=16)
             .map(|i| interpolate(start, apex, i as f64 / 16.0))
             .chain((1..=16).map(|i| interpolate(apex, destination, i as f64 / 16.0)))
             .collect();
-        let centerline =
-            crate::CenterlineNetwork::new(points.windows(2).map(|w| [w[0], w[1]]).collect());
+        let centerline = crate::CenterlineNetwork::new(
+            points
+                .windows(2)
+                .map(|w| ([w[0], w[1]], ChannelClass::General))
+                .collect(),
+        );
 
         let route = plan(
             start,
@@ -325,6 +315,106 @@ mod tests {
         assert!(
             route.centerline.iter().filter(|on| **on).count() > 16,
             "the route should follow the cheaper centerline: {:?}",
+            route.path
+        );
+    }
+
+    /// A channel band just north of the straight line between start and
+    /// destination, of the given class, at the default rates.
+    fn route_beside_a_channel(class: ChannelClass) -> GridRoute {
+        let obstacles = obstacle_index(Vec::new());
+        let channels = classed_channel_index(vec![(
+            polygon![
+                (x: 0.00, y: 0.015),
+                (x: 0.10, y: 0.015),
+                (x: 0.10, y: 0.025),
+                (x: 0.00, y: 0.025),
+                (x: 0.00, y: 0.015),
+            ],
+            class,
+        )]);
+        let config = GridConfig {
+            cell_size_m: 500.0,
+            ..GridConfig::default()
+        };
+        plan(
+            [0.01, 0.01],
+            [0.09, 0.01],
+            &bbox(),
+            &obstacles,
+            Some(&channels),
+            None,
+            &config,
+        )
+        .expect("open water")
+    }
+
+    #[test]
+    fn a_small_craft_channel_draws_the_route_in() {
+        let route = route_beside_a_channel(ChannelClass::SmallCraft);
+        assert!(
+            route.path.iter().any(|point| point[1] >= 0.015),
+            "route: {:?}",
+            route.path
+        );
+    }
+
+    #[test]
+    fn a_ship_channel_does_not_draw_the_route_in() {
+        let route = route_beside_a_channel(ChannelClass::Ship);
+        assert!(
+            route.path.iter().all(|point| point[1] < 0.015),
+            "route: {:?}",
+            route.path
+        );
+    }
+
+    /// A bank across the whole area with a cut narrower than a grid cell, charted
+    /// as a ship channel. The centerline is the only way through.
+    #[test]
+    fn a_ship_centerline_still_carries_the_only_way_through() {
+        let bank = |south: f64, north: f64| {
+            polygon![
+                (x: 0.040, y: south),
+                (x: 0.060, y: south),
+                (x: 0.060, y: north),
+                (x: 0.040, y: north),
+                (x: 0.040, y: south),
+            ]
+        };
+        let obstacles = obstacle_index(vec![bank(-0.01, 0.0498), bank(0.0502, 0.11)]);
+        let channels = classed_channel_index(vec![(
+            polygon![
+                (x: 0.035, y: 0.0498),
+                (x: 0.065, y: 0.0498),
+                (x: 0.065, y: 0.0502),
+                (x: 0.035, y: 0.0502),
+                (x: 0.035, y: 0.0498),
+            ],
+            ChannelClass::Ship,
+        )]);
+        let points: Vec<LonLat> = (0..=16).map(|i| [0.01 + i as f64 * 0.005, 0.05]).collect();
+        let centerline = crate::CenterlineNetwork::new(
+            points
+                .windows(2)
+                .map(|w| ([w[0], w[1]], ChannelClass::Ship))
+                .collect(),
+        );
+
+        let route = plan(
+            [0.01, 0.05],
+            [0.09, 0.05],
+            &bbox(),
+            &obstacles,
+            Some(&channels),
+            Some(&centerline),
+            &centerline_config(),
+        )
+        .expect("the ship channel's centerline is the only way through the bank");
+
+        assert!(
+            route.centerline.iter().any(|on| *on),
+            "the route should pass on the centerline: {:?}",
             route.path
         );
     }

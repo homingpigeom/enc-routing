@@ -1,32 +1,20 @@
-//! GeoJSON for the channel centerline, labelled by the database's component id.
-//!
-//! Lives here rather than in `crate::geojson`, which stays free of anything
-//! that needs a component label.
+//! GeoJSON for the channel centerline.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::LabeledCenterlineEdge;
 use crate::geometry::haversine_m;
 
-/// `edges` as a FeatureCollection, one LineString feature per edge, each
-/// carrying the database `component` label as its `component` property.
+/// `edges` as a FeatureCollection, one LineString per edge with its `component`
+/// label. The longest edge of each component has `"anchor":true`; the viewer
+/// puts the label there.
 ///
-/// Exactly one edge per component also carries `"anchor":true`. A component is
-/// hundreds of short noded edges, so labelling every one of them would stamp
-/// the same number across a channel hundreds of times; the client draws its
-/// label only on the anchor. The longest edge is chosen because it is the one
-/// with room to show a label and the least likely to be a tiny stub.
-///
-/// The caller is expected to have already fetched whole components for the
-/// requested bbox; this only caps how much of that comes back. Above
-/// `max_edges` the collection is cut short and marked `truncated`, because one
-/// component can span a whole estuary and an uncapped response is unbounded.
+/// Above `max_edges` the collection is cut short and marked `truncated`.
 pub fn to_geojson(edges: &[LabeledCenterlineEdge], max_edges: usize) -> String {
     let truncated = edges.len() > max_edges;
     let shown = &edges[..edges.len().min(max_edges)];
 
-    // Chosen from what actually survives the cap, so the anchor can never be
-    // an edge that was truncated away.
+    // The longest shown edge of each component.
     let mut anchors: HashMap<i64, (usize, f64)> = HashMap::new();
     for (index, edge) in shown.iter().enumerate() {
         let length_m = haversine_m(&edge.points[0], &edge.points[1]);
@@ -39,8 +27,7 @@ pub fn to_geojson(edges: &[LabeledCenterlineEdge], max_edges: usize) -> String {
             })
             .or_insert((index, length_m));
     }
-    let is_anchor: std::collections::HashSet<usize> =
-        anchors.values().map(|(index, _)| *index).collect();
+    let is_anchor: HashSet<usize> = anchors.values().map(|(index, _)| *index).collect();
 
     let features: Vec<String> = shown
         .iter()

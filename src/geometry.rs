@@ -1,4 +1,5 @@
 //! Distance and path primitives shared across the crate.
+
 use geo::{Distance, Haversine, Length, LineString, Point};
 
 /// Geographic coordinates in `[longitude, latitude]` order, in degrees.
@@ -17,8 +18,7 @@ pub fn polyline_len(points: &[LonLat]) -> f64 {
     ))
 }
 
-/// Linear interpolation in degree space. Exact enough over the short spans
-/// this crate interpolates across, and it keeps endpoints bit-identical.
+/// Linear interpolation in degrees.
 pub fn interpolate(from: LonLat, to: LonLat, fraction: f64) -> LonLat {
     [
         from[0] + (to[0] - from[0]) * fraction,

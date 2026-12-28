@@ -2,6 +2,8 @@ import { empty } from "./util.js";
 import { setSearchLayerAvailability } from "./layers.js";
 import { setupHarbors } from "./harbors.js";
 import { showToast, hideToast } from "./toast.js";
+import { clearGpx, setGpx } from "./gpx-download.js";
+import { setWaypoints } from "./waypoints.js";
 
 export function setupRouting(map) {
   const markers = { start: null, destination: null };
@@ -30,7 +32,31 @@ export function setupRouting(map) {
     return v;
   };
   const on = (id) => document.getElementById(id).checked;
-  let pending = null;
+  // Like num, but an empty or non-numeric field gives null.
+  const optionalNum = (id) => {
+    const el = document.getElementById(id);
+    if (!Number.isFinite(parseFloat(String(el.value).replace(",", ".")))) {
+      el.value = "";
+      return null;
+    }
+    return num(id);
+  };
+  // Marina names for the GPX file. A coordinate gives no name.
+  const stopName = (kind) => {
+    const text = coordinateFields[kind].value.trim();
+    if (!text || parseCoordinate(text)) return null;
+    return text.split(" \u00b7 ")[0];
+  };
+  const stopNames = () => {
+    const start = stopName("start");
+    const end = stopName("destination");
+    const names = {};
+    if (start) names.start_name = start;
+    if (end) names.end_name = end;
+    if (start && end) names.name = `${start} to ${end}`;
+    return names;
+  };
+    let pending = null;
   let debounce = null;
 
   function setBusy(busy) {
@@ -110,7 +136,7 @@ export function setupRouting(map) {
   }
 
   // Accepts either a longitude,latitude pair or the exact label of a harbor
-  // offered by the shared datalist (case-insensitive), in one field.
+  // offered by the marina dropdown (case-insensitive), in one field.
   function useWaypointCoordinate(waypoint) {
     const text = waypoint.input.value.trim();
     const point = parseCoordinate(text);
@@ -145,7 +171,7 @@ export function setupRouting(map) {
     input.type = "text";
     input.autocomplete = "off";
     input.spellcheck = false;
-    input.setAttribute("list", "harbor-datalist");
+    input.dataset.harborField = "";
     input.placeholder = "marina name or -76.46,39.21";
     const removeBtn = document.createElement("button");
     removeBtn.type = "button";
@@ -211,15 +237,17 @@ export function setupRouting(map) {
           waypoints: waypoints.filter((w) => w.marker).map((w) => at(w.marker)),
           destination: at(markers.destination),
           draft: num("draft"),
+          air_draft: optionalNum("air-draft"),
           corridor: num("p-corridor"),
           channels: on("p-channels"),
-          channel_cleanup: on("p-channel-cleanup"),
+          channel_classes: on("p-channel-classes"),
           centerline_nodes: on("p-centerline-nodes"),
           grid_cell_m: num("p-grid"),
           smooth: on("p-smooth"),
           tighten: on("p-tighten"),
           corner_radius_m: num("p-corner"),
           debug: on("p-debug"),
+          ...stopNames(),
           // Per-segment, so the route can be drawn by where its geometry came
           // from. The waypoint count below already sums across features.
           segments: true,
@@ -232,6 +260,8 @@ export function setupRouting(map) {
         map.getSource("route").setData(empty());
         setSearchLayerAvailability();
         distanceEl.textContent = "";
+        clearGpx();
+        setWaypoints(map, null);
         showToast(body.error || `Failed (${res.status})`, "error");
         return;
       }
@@ -249,18 +279,22 @@ export function setupRouting(map) {
       const pts = seen.size;
       const km = (geojson.length_m ?? 0) / 1000;
       const nm = km / 1.852;
-      const parts = [`${km.toFixed(1)} km (${nm.toFixed(1)} nm)`, `${pts} waypoints`];
+      const parts = [`${km.toFixed(1)} km (${nm.toFixed(1)} nm)`, `${pts} points`];
       const memory = geojson.features.find((f) => f.properties?.debug === "memory");
       if (memory) {
         parts.push(`${(memory.properties.peak_bytes / 1e6).toFixed(1)} MB peak`);
       }
       distanceEl.textContent = `${km.toFixed(1)} km`;
+      setGpx(geojson.gpx, stopNames().name);
+      setWaypoints(map, geojson.waypoints, stopNames());
       showToast(parts.join(", "), "success");
     } catch (err) {
       if (err.name !== "AbortError") {
         map.getSource("route").setData(empty());
         setSearchLayerAvailability();
         distanceEl.textContent = "";
+        clearGpx();
+        setWaypoints(map, null);
         showToast(err.message, "error");
       }
     } finally {
@@ -380,6 +414,8 @@ export function setupRouting(map) {
     map.getSource("route").setData(empty());
     setSearchLayerAvailability();
     distanceEl.textContent = "";
+    clearGpx();
+    setWaypoints(map, null);
     hideToast();
   });
 

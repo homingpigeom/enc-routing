@@ -1,24 +1,19 @@
+//! Point, edge and box tests against obstacles and channels.
+
 use geo::{Coord, Intersects, Line, Rect};
 use rstar::{AABB, RTree};
 
-use crate::LonLat;
+use crate::{LonLat, channel_class::ChannelClass};
 
 use super::model::{ChannelIndex, Obstacle, ObstacleBoundary, ObstacleIndex};
 
-/// Counts how many of `polygon`'s edges a ray cast east from `point` crosses.
-/// An odd count means the point is inside.
-///
-/// Only the edges near the ray are fetched from `boundaries`, so the cost is
-/// set by the local edge density rather than by the polygon's total vertex
-/// count. That is why this exists instead of `Polygon::contains`, which
-/// walks every vertex and cost ~40µs on merged ENC polygons.
+/// Whether `point` is inside `polygon`: a ray cast east crosses its edges an
+/// odd number of times.
 fn ray_crossings_odd(
     point: LonLat,
     polygon: &Obstacle,
     boundaries: &RTree<ObstacleBoundary>,
 ) -> bool {
-    // Every edge of the polygon lies west of its own eastern extent, so the
-    // ray never needs to run past it.
     if point[0] > polygon.max_x() {
         return false;
     }
@@ -33,9 +28,7 @@ fn ray_crossings_odd(
 
 /// Whether `line` crosses the eastward ray from `point`.
 ///
-/// The y-comparison is half-open, which is what makes the count correct when
-/// the ray passes exactly through a vertex (counted once, not twice) and when
-/// an edge is horizontal (never counted).
+/// A vertex on the ray counts once. A horizontal edge never counts.
 fn crosses_ray(line: Line<f64>, point: LonLat) -> bool {
     let (start, end) = (line.start, line.end);
     if (start.y > point[1]) == (end.y > point[1]) {
@@ -51,25 +44,26 @@ pub fn collision_obstacle(point: LonLat, index: &ObstacleIndex) -> Option<&Obsta
         .locate_in_envelope_intersecting(&AABB::from_point(point))
         .find(|obstacle| ray_crossings_odd(point, obstacle, &index.boundaries))
 }
+
 pub fn is_collision(point: LonLat, index: &ObstacleIndex) -> bool {
     collision_obstacle(point, index).is_some()
 }
 
-/// Checks an arbitrary edge against obstacles.
+/// Whether the edge and both of its ends are clear of obstacles.
 pub fn edge_clear(from: LonLat, to: LonLat, index: &ObstacleIndex) -> bool {
     !is_collision(from, index)
         && !is_collision(to, index)
         && edge_between_clear_points(from, to, index)
 }
 
-/// Checks an edge with known-clear endpoints.
+/// Whether the edge is clear. Both ends must already be known to be clear.
 pub fn edge_between_clear_points(from: LonLat, to: LonLat, index: &ObstacleIndex) -> bool {
     let line = Line::new(
-        geo::Coord {
+        Coord {
             x: from[0],
             y: from[1],
         },
-        geo::Coord { x: to[0], y: to[1] },
+        Coord { x: to[0], y: to[1] },
     );
 
     let envelope = AABB::from_corners(
@@ -92,11 +86,19 @@ pub fn in_channel(point: LonLat, channels: &ChannelIndex) -> bool {
         .any(|zone| ray_crossings_odd(point, zone, &channels.boundaries))
 }
 
-/// Whether the box from `lower` to `upper` meets any channel zone.
-///
-/// A box meets a zone when the zone's boundary runs through it, or when the box
-/// sits wholly inside the zone, in which case no boundary is nearby and the
-/// centre decides it.
+/// The class of the channel water at `point`, or `None` outside every channel.
+/// Where zones overlap, the most restrictive class applies. A zone without a
+/// class counts as general.
+pub fn channel_class_at(point: LonLat, channels: &ChannelIndex) -> Option<ChannelClass> {
+    channels
+        .tree
+        .locate_in_envelope_intersecting(&AABB::from_point(point))
+        .filter(|zone| ray_crossings_odd(point, zone, &channels.boundaries))
+        .map(|zone| zone.class.unwrap_or(ChannelClass::General))
+        .max()
+}
+
+/// Whether the box from `lower` to `upper` overlaps a channel zone.
 pub fn rect_touches_channel(lower: LonLat, upper: LonLat, channels: &ChannelIndex) -> bool {
     let envelope = AABB::from_corners(lower, upper);
     let rect = Rect::new(
@@ -175,9 +177,8 @@ mod tests {
         assert!(edge_clear([-10.0, 6.0], [10.0, 6.0], &index));
     }
 
-    /// The indexed ray cast must agree with `Polygon::contains`, which is what
-    /// it replaced. Points on a boundary are excluded: `contains` treats them
-    /// as outside, and parity counting is undefined there.
+    /// The ray cast must agree with `Polygon::contains`. Points on a boundary are
+    /// skipped.
     #[test]
     fn ray_casting_agrees_with_polygon_containment() {
         use geo::{Contains, Relate};
@@ -185,7 +186,7 @@ mod tests {
         let shapes = [
             // Convex.
             polygon![(x: 0.0, y: 0.0), (x: 4.0, y: 0.0), (x: 4.0, y: 3.0), (x: 0.0, y: 3.0), (x: 0.0, y: 0.0)],
-            // Concave, so a ray can cross the same polygon four times.
+            // Concave.
             polygon![
                 (x: 0.0, y: 0.0), (x: 6.0, y: 0.0), (x: 6.0, y: 6.0), (x: 4.0, y: 6.0),
                 (x: 4.0, y: 2.0), (x: 2.0, y: 2.0), (x: 2.0, y: 6.0), (x: 0.0, y: 6.0),
@@ -208,19 +209,18 @@ mod tests {
                     (2.0, 2.0),
                 ])],
             ),
-            // A spike, to put vertices exactly on ray lines.
+            // A triangle.
             polygon![(x: 0.0, y: 0.0), (x: 5.0, y: 0.0), (x: 2.5, y: 5.0), (x: 0.0, y: 0.0)],
         ];
 
         for (shape, polygon) in shapes.iter().enumerate() {
             let index = obstacle_index(vec![polygon.clone()]);
-            // A lattice stepped to land on vertices, edge midpoints and
-            // interiors alike, plus coordinates outside the shape entirely.
+            // Points inside and outside the shape, 0.25 apart.
             for i in -2..=34 {
                 for j in -2..=34 {
                     let point = [i as f64 * 0.25, j as f64 * 0.25];
                     let probe = geo::Point::new(point[0], point[1]);
-                    // Skip the boundary: the two definitions legitimately differ there.
+                    // Skip points on the boundary.
                     if polygon.relate(&probe).is_intersects() && !polygon.contains(&probe) {
                         continue;
                     }
@@ -242,7 +242,7 @@ mod tests {
 
         // Straddling the edge.
         assert!(rect_touches_channel([-1.0, 5.0], [1.0, 6.0], &zone));
-        // Wholly inside, so no boundary is nearby and the centre decides.
+        // Wholly inside.
         assert!(rect_touches_channel([4.0, 4.0], [6.0, 6.0], &zone));
         // Swallowing the zone entirely.
         assert!(rect_touches_channel([-5.0, -5.0], [15.0, 15.0], &zone));

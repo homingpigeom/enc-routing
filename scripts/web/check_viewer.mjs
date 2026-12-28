@@ -78,6 +78,7 @@ function el(id = "", layerBox = null) {
 }
 
 globalThis.window = globalThis;
+globalThis.addEventListener = (type, fn) => { handlers.push([`window:${type}`, fn]); };
 globalThis.matchMedia = () => ({ matches: false });
 globalThis.document = {
   body: el("body"),
@@ -196,13 +197,24 @@ const { addRouteLayers } = await import(resolve(web, "js/route-layers.js"));
 const { addCenterlineLayers, setupCenterline } = await import(resolve(web, "js/centerline.js"));
 const { setupRouting } = await import(resolve(web, "js/routing.js"));
 const { setupLayers, setSearchLayerAvailability } = await import(resolve(web, "js/layers.js"));
+const { addOverheadLayers, setupOverhead } = await import(resolve(web, "js/overhead.js"));
+const { addResareLayers } = await import(resolve(web, "js/resare.js"));
+const { addChannelLayers } = await import(resolve(web, "js/channels.js"));
+const { setupGpxDownload } = await import(resolve(web, "js/gpx-download.js"));
+const { addWaypointLayers } = await import(resolve(web, "js/waypoints.js"));
 
 addBaseLayers(map);                 // same order as main.js
+addChannelLayers(map);
+addResareLayers(map);
+addOverheadLayers(map);
 addRouteLayers(map);
+addWaypointLayers(map);
 addCenterlineLayers(map);
 setupRouting(map);
+setupGpxDownload();
 setupLayers(map);
 setupCenterline(map);
+setupOverhead(map);
 for (let tick = 0; tick < 8; tick++) await Promise.resolve();
 console.log(`setup: ok, ${layers.size} layers, ${handlers.length} handlers registered`);
 

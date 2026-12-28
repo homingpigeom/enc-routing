@@ -29,40 +29,48 @@ fn segment_feature(segment: &RouteSegment) -> String {
     let name = segment.source.label();
     let label = segment.label();
     format!(
-        r#"{{"type":"Feature","geometry":{{"type":"LineString","coordinates":[{}]}},"properties":{{"segment":"{}","label":"{}","channel":{},"centerline":{},"points":{},"length_m":{:.1}}}}}"#,
+        r#"{{"type":"Feature","geometry":{{"type":"LineString","coordinates":[{}]}},"properties":{{"segment":"{}","label":"{}","channel":{},"channel_class":{},"centerline":{},"points":{},"length_m":{:.1}}}}}"#,
         coords(&segment.points),
         name,
         label,
         matches!(segment.source, SegmentSource::Channel(_)),
+        segment.class.map_or("null".to_string(), |class| format!(
+            r#""{}""#,
+            class.as_str()
+        )),
         segment.on_centerline,
         segment.points.len(),
         polyline_len(&segment.points),
     )
 }
 
-fn collection(features: Vec<String>, length_m: f64) -> String {
+/// `members` are extra top-level members, already encoded, each as
+/// `"name":value` (GeoJSON foreign members, RFC 7946 section 6.1).
+fn collection(features: Vec<String>, length_m: f64, members: &[String]) -> String {
+    let members: String = members.iter().map(|member| format!(",{member}")).collect();
     format!(
-        r#"{{"type":"FeatureCollection","length_m":{:.1},"features":[{}]}}"#,
+        r#"{{"type":"FeatureCollection","length_m":{:.1}{},"features":[{}]}}"#,
         length_m,
+        members,
         features.join(",")
     )
 }
 
 pub fn line_string(points: &[LonLat]) -> String {
-    line_string_with(points, &[])
+    line_string_with(points, &[], &[])
 }
 
-pub fn line_string_with(points: &[LonLat], extra: &[String]) -> String {
+pub fn line_string_with(points: &[LonLat], extra: &[String], members: &[String]) -> String {
     let mut features = vec![feature(points, "path")];
     features.extend(extra.iter().cloned());
-    collection(features, polyline_len(points))
+    collection(features, polyline_len(points), members)
 }
 
 pub fn segments(segments: &[RouteSegment]) -> String {
-    segments_with(segments, &[])
+    segments_with(segments, &[], &[])
 }
 
-pub fn segments_with(segments: &[RouteSegment], extra: &[String]) -> String {
+pub fn segments_with(segments: &[RouteSegment], extra: &[String], members: &[String]) -> String {
     let usable: Vec<&RouteSegment> = segments
         .iter()
         .filter(|segment| segment.points.len() >= 2)
@@ -75,7 +83,7 @@ pub fn segments_with(segments: &[RouteSegment], extra: &[String]) -> String {
         .map(|segment| segment_feature(segment))
         .collect();
     features.extend(extra.iter().cloned());
-    collection(features, total)
+    collection(features, total, members)
 }
 
 #[cfg(test)]
@@ -87,7 +95,19 @@ mod tests {
             source,
             points,
             on_centerline: false,
+            class: None,
         }
+    }
+
+    #[test]
+    fn foreign_members_sit_at_the_top_level() {
+        let s = line_string_with(
+            &[[1.0, 2.0], [3.0, 4.0]],
+            &[],
+            &[r#""gpx":"x""#.to_string()],
+        );
+        assert!(s.starts_with(r#"{"type":"FeatureCollection","length_m":"#));
+        assert!(s.contains(r#","gpx":"x","features":["#), "{s}");
     }
 
     #[test]
@@ -107,10 +127,21 @@ mod tests {
         ]);
         assert_eq!(json.matches(r#""centerline":true"#).count(), 1, "{json}");
         assert_eq!(json.matches(r#""centerline":false"#).count(), 1, "{json}");
-        // Inside a channel and off a centerline are independent: the grid can
-        // cross charted channel water without following the surveyed line.
+        // Being in a channel and being on a centerline are separate.
         assert_eq!(json.matches(r#""channel":true"#).count(), 1, "{json}");
         assert_eq!(json.matches(r#""channel":false"#).count(), 1, "{json}");
+    }
+
+    #[test]
+    fn segments_carry_their_channel_class() {
+        let mut ship = segment(SegmentSource::Channel(1), vec![[0.0, 0.0], [1.0, 1.0]]);
+        ship.class = Some(crate::ChannelClass::Ship);
+        let json = segments(&[
+            ship,
+            segment(SegmentSource::GridWater(1), vec![[1.0, 1.0], [2.0, 2.0]]),
+        ]);
+        assert!(json.contains(r#""channel_class":"ship""#), "{json}");
+        assert!(json.contains(r#""channel_class":null"#), "{json}");
     }
 
     #[test]

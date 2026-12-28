@@ -38,16 +38,13 @@ pub(crate) struct AppState {
     cache: tokio::sync::Mutex<Vec<CacheEntry>>,
     pub grid: GridConfig,
     pub channel: ChannelConfig,
-    /// Hard ceiling on the great-circle distance of any single leg of a
-    /// request (start to first waypoint, waypoint to waypoint, ..., last
-    /// waypoint to destination), in kilometres. Server-operator controlled;
-    /// never overridable by the client (unlike `corridor`/`draft`).
+    /// Longest allowed leg between two stops, in kilometres.
     pub max_distance_km: f64,
 }
 
 struct CacheEntry {
     charts: Arc<Charts>,
-    draft_m: f64,
+    options: LoadOptions,
 }
 
 impl AppState {
@@ -72,12 +69,17 @@ impl AppState {
         }
     }
 
+    /// Charts covering `bbox` for the draft and air draft in `options`: the
+    /// pinned region if it was loaded with the same ones, else a cached load,
+    /// else a new load.
     pub(crate) async fn charts_for(
         &self,
         bbox: &BBox,
         options: &LoadOptions,
     ) -> Result<ChartLease, ApiError> {
-        if let Some(pinned) = &self.pinned {
+        if let Some(pinned) = &self.pinned
+            && self.options == *options
+        {
             return Ok(ChartLease {
                 charts: pinned.clone(),
                 access: ChartAccess::Pinned,
@@ -87,7 +89,7 @@ impl AppState {
         let mut cache = self.cache.lock().await;
         if let Some(hit) = cache
             .iter()
-            .find(|entry| entry.draft_m == options.draft_m && covers(&entry.charts.bbox, bbox))
+            .find(|entry| entry.options == *options && covers(&entry.charts.bbox, bbox))
         {
             return Ok(ChartLease {
                 charts: hit.charts.clone(),
@@ -105,7 +107,7 @@ impl AppState {
             0,
             CacheEntry {
                 charts: charts.clone(),
-                draft_m: options.draft_m,
+                options: *options,
             },
         );
         cache.truncate(CACHE_SIZE);

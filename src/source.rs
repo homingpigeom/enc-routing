@@ -6,6 +6,7 @@ use geozero::wkb::{self, FromWkb};
 
 use crate::{
     CenterlineEdge, LabeledCenterlineEdge,
+    channel_class::ChannelClass,
     enc::{BBox, ChannelIndex, ObstacleIndex},
 };
 
@@ -21,9 +22,12 @@ pub use postgres::PostgisSource;
 #[cfg(feature = "snapshot")]
 pub use snapshot::SnapshotSource;
 
-/// Chart data is loaded for this much more than the requested area on every
-/// side, so a route can manoeuvre against obstacles just outside its corridor.
+/// Chart data is loaded this far past the search area on every side.
 pub const COVERAGE_MARGIN_DEG: f64 = 0.05;
+
+/// The error for a search area without chart data.
+pub const NO_CHARTS: &str =
+    "no chart data in the search area; check that the coordinates are longitude,latitude";
 
 pub struct Charts {
     pub bbox: BBox,
@@ -31,13 +35,42 @@ pub struct Charts {
     pub channels: ChannelIndex,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LoadOptions {
     pub draft_m: f64,
+    /// Height above the waterline. Bridges and overhead cables lower than this
+    /// are obstacles. `None`: they are ignored.
+    pub air_draft_m: Option<f64>,
 }
 
 impl Default for LoadOptions {
     fn default() -> Self {
-        Self { draft_m: 1.5 }
+        Self {
+            draft_m: 1.5,
+            air_draft_m: None,
+        }
+    }
+}
+
+impl LoadOptions {
+    /// The bridge and cable rule in use, for the log.
+    pub fn overhead_summary(&self) -> String {
+        match self.air_draft_m {
+            Some(air_draft_m) => {
+                format!("Air draft {air_draft_m} m: lower bridges and overhead cables are blocked")
+            }
+            None => "No air draft set: bridges and overhead cables are ignored".to_string(),
+        }
+    }
+}
+
+/// The obstacle source label for an `overhead_merged` row's `kind`.
+#[cfg_attr(not(any(feature = "postgres", feature = "snapshot")), allow(dead_code))]
+fn overhead_source(kind: Option<&str>) -> &'static str {
+    match kind {
+        Some("cblohd") => "cblohd",
+        Some("pipohd") => "pipohd",
+        _ => "bridge",
     }
 }
 
@@ -70,9 +103,22 @@ impl AnySource {
         anyhow::bail!("built without the `snapshot` feature; pass a postgres:// URL");
     }
 
-    /// Prebuilt channel centerlines covering `bbox`, or `None` from a source
-    /// that cannot carry them.
-    pub async fn centerline_in_bbox(&self, bbox: &BBox) -> Result<Option<Vec<CenterlineEdge>>> {
+    /// Whether any land or depth area is charted in `bbox`.
+    pub async fn has_charts(&self, bbox: &BBox) -> Result<bool> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(source) => source.has_charts(bbox).await,
+            #[cfg(feature = "snapshot")]
+            Self::Snapshot(source) => source.has_charts(bbox).await,
+        }
+    }
+
+    /// Prebuilt channel centerlines covering `bbox`, each edge with the class
+    /// of its channel, or `None` from a source that cannot carry them.
+    pub async fn centerline_in_bbox(
+        &self,
+        bbox: &BBox,
+    ) -> Result<Option<Vec<(CenterlineEdge, ChannelClass)>>> {
         match self {
             #[cfg(feature = "postgres")]
             Self::Postgres(source) => source.centerline_in_bbox(bbox).await.map(Some),
@@ -97,8 +143,7 @@ impl AnySource {
     }
 }
 
-/// Splits one WKB LineString into its two-point centerline edges. Anything
-/// else decodes to nothing: the centerline table holds LineStrings only.
+/// Splits a WKB LineString into two-point edges. Empty for anything else.
 #[cfg_attr(not(any(feature = "postgres", feature = "snapshot")), allow(dead_code))]
 fn decode_centerline_edge(wkb_bytes: &[u8]) -> Vec<CenterlineEdge> {
     let mut cursor = std::io::Cursor::new(wkb_bytes);

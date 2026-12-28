@@ -1,3 +1,5 @@
+//! The search grid: its cells and the ribbon of a guided pass.
+
 use std::time::{Duration, Instant};
 
 use rstar::{AABB, RTree, RTreeObject};
@@ -11,15 +13,10 @@ use crate::{
     geometry::haversine_m,
 };
 
-/// Smallest cell the grid will lay out, whatever the request asks for.
+/// Smallest allowed cell size.
 pub const MIN_CELL_SIZE_M: f64 = 40.0;
 
-/// Ceiling on cells in one grid, so a large request area cannot allocate
-/// without bound. Raising it is cheap: a cell is 24 bytes, classification is
-/// lazy, and routes that never approach the limit are unaffected. Set too
-/// low, the grid is coarsened until narrow channels vanish, and the search
-/// then spends longer failing over the whole area than succeeding on a finer
-/// grid would have cost.
+/// Largest number of cells in one grid. Above it, the cells are made bigger.
 const MAX_CELLS: usize = 1_000_000;
 const ATTACH_CELLS: isize = 4;
 const NEIGHBOURS: [(isize, isize); 8] = [
@@ -41,14 +38,11 @@ pub(super) struct Cell {
 }
 
 /// The ribbon a guided pass may search: every point within `margin_m` of the
-/// coarse route. Owns a copy of the route so the grid can test cells against
-/// it lazily, as the search reaches them.
+/// coarse route.
 #[derive(Clone)]
 pub(super) struct Guide {
     path: Vec<LonLat>,
-    /// The route's segments, each indexed by its bounding box grown by the
-    /// margin, so a point is measured only against segments it could be
-    /// within `margin_m` of.
+    /// The route's segments, indexed by bounding box plus the margin.
     segments: RTree<GuideSegment>,
     margin_m: f64,
     lon_m: f64,
@@ -102,13 +96,7 @@ impl Guide {
         }
     }
 
-    /// The ribbon's own bounding box, in degrees.
-    ///
-    /// The fine pass lays its grid over this rather than the whole request
-    /// area. Masking cells outside the ribbon still leaves them allocated, so
-    /// the cell budget gets spent on cells the search will never visit; on a
-    /// long route that is most of the budget, and the grid is coarsened for
-    /// nothing.
+    /// The bounding box of the ribbon, in degrees.
     pub(super) fn bounds(&self) -> Option<BBox> {
         let first = *self.path.first()?;
         let (lon_margin, lat_margin) = (self.margin_m / self.lon_m, self.margin_m / self.lat_m);
@@ -152,17 +140,12 @@ pub(super) struct Grid {
     pub(super) columns: usize,
     pub(super) cell_size_m: f64,
     pub(super) cells: Vec<Option<Cell>>,
-    /// Ribbon for a guided pass. Tested per cell when the cell is first
-    /// classified, not for the whole grid up front: the search reaches a few
-    /// percent of a long route's cells, and each test scans the coarse route.
+    /// The ribbon of a guided pass.
     guide: Option<Guide>,
     pub(super) classification: Classification,
 }
 
-/// Split of cell-classification cost. `is_collision` and `cell_touches_channel`
-/// are very different shapes of work (a point ray-cast against merged land
-/// versus a rect/polygon intersection against fairways), so they are measured
-/// apart rather than as one bucket.
+/// Time and count of the obstacle and channel tests.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Classification {
     pub(super) obstacle: Duration,
@@ -182,10 +165,6 @@ impl Grid {
             cell_size_m *= (count as f64 / MAX_CELLS as f64).sqrt();
             columns = grid_count(width_km * 1_000.0, cell_size_m);
             rows = grid_count(height_km * 1_000.0, cell_size_m);
-            // Logged because the search is now coarser than requested, and a
-            // passage narrower than the new spacing will not be found. A
-            // tighter corridor is the usual remedy, since the budget is spent
-            // over the whole bounding box.
             log::info!(
                 "Search area needs {count} cells at {requested_cell_size_m:.0}m, over the \
                  {MAX_CELLS} limit; using {cell_size_m:.0}m instead ({columns} x {rows}). \
@@ -204,8 +183,8 @@ impl Grid {
         }
     }
 
-    /// Whether the cell at `index` may be searched: always on an unguided
-    /// pass, and only inside the ribbon on a guided one.
+    /// Whether the cell at `index` may be searched: inside the ribbon, or always
+    /// without one.
     fn in_guide(&self, index: usize) -> bool {
         self.guide
             .as_ref()
@@ -242,8 +221,7 @@ impl Grid {
 
         let point = self.point(index);
         let cell = if !self.in_guide(index) {
-            // Outside the guide ribbon: no geometry is consulted, so there is
-            // nothing to attribute.
+            // Outside the ribbon.
             Cell {
                 point,
                 blocked: true,
@@ -327,8 +305,7 @@ impl Grid {
     }
 
     pub(super) fn debug(&self, stage: &str, expanded: &[LonLat], centerline: &[LonLat]) {
-        // Debug output only: tests every cell against the ribbon once, which
-        // the search itself never does. Both line passes below read it.
+        // Which cells are inside the ribbon.
         let allowed: Vec<bool> = (0..self.cells.len())
             .map(|index| self.in_guide(index))
             .collect();
@@ -440,8 +417,7 @@ mod bench {
     use super::*;
     use crate::test_support::obstacle_index;
 
-    /// Shaped like a 330 km Chesapeake transit: an 850-point coarse route
-    /// running ~200 km north-west, and a fine pass coarsened to the cell cap.
+    /// An 850-point coarse route of about 200 km.
     #[test]
     #[ignore = "measurement, not a correctness check; run with --release --ignored"]
     fn guided_layout_on_a_long_route() {
@@ -467,8 +443,7 @@ mod bench {
         let mut grid = Grid::new(&area, 100.0, Some(&guide));
         let layout = started.elapsed();
 
-        // Stand-in for the search: classify a 13 × 13 block of cells around
-        // each route point, roughly what the guided pass reaches.
+        // Classify a 13 x 13 block of cells around each route point.
         let obstacles = obstacle_index(Vec::new());
         let started = Instant::now();
         let mut inside = 0usize;
@@ -490,7 +465,7 @@ mod bench {
         }
         let search = started.elapsed();
 
-        // What the debug grid drawing needs: the ribbon test for every cell.
+        // Test every cell against the ribbon.
         let started = Instant::now();
         let ribbon = (0..grid.cells.len())
             .filter(|index| grid.in_guide(*index))

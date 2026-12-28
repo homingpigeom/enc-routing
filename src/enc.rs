@@ -1,3 +1,5 @@
+//! Obstacles and channels from ENC data.
+
 pub mod collision;
 pub mod model;
 

@@ -1,4 +1,6 @@
 import { HARBORS_PATH, MARINA_ICON_PATH } from "./config.js";
+import { setupSuggestions } from "./suggest.js";
+import { addThemedLayer } from "./theme.js";
 
 const HARBOR_LAYERS = "harbor-points,harbor-labels";
 const MARINA_ICON = "marina-marker";
@@ -10,12 +12,11 @@ const idOf = (feature) => feature.properties?.id ?? feature.id;
 
 // Loads the generated Overture list once. The route module owns the actual
 // start/destination/waypoint markers and field values; this module only
-// presents the same choices through a shared <datalist> and on the map.
+// presents the same choices in the route field dropdown and on the map.
 export function setupHarbors(map, onChoose) {
   let popup = null;
   let byLabel = new Map();
   let allFeatures = [];
-  const datalist = document.getElementById("harbor-datalist");
 
   function labelOf(feature) {
     const { name, category, locality } = feature.properties;
@@ -28,14 +29,13 @@ export function setupHarbors(map, onChoose) {
     popup = null;
   }
 
-  function populateDatalist() {
-    if (!datalist) return;
-    datalist.replaceChildren(...allFeatures.map((feature) => new Option(labelOf(feature))));
-  }
+  // Every marina, in list order, for the route field dropdown.
+  let suggestionItems = [];
+  const suggestions = setupSuggestions(() => suggestionItems);
 
   // Resolves text typed into a harbor-or-coordinate field against the loaded
   // list: an exact match (case-insensitive) of a harbor's displayed label,
-  // i.e. what the shared <datalist> suggests as the user types.
+  // i.e. what the dropdown suggests as the user types.
   function findByLabel(text) {
     return byLabel.get(text.trim().toLowerCase());
   }
@@ -58,9 +58,13 @@ export function setupHarbors(map, onChoose) {
         image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
       });
       map.addImage(MARINA_ICON, image);
+      // Swapping the basemap style (theme switch) drops added images.
+      map.on("styleimagemissing", (event) => {
+        if (event.id === MARINA_ICON && !map.hasImage(MARINA_ICON)) map.addImage(MARINA_ICON, image);
+      });
     }
 
-    map.addLayer({
+    addThemedLayer(map, {
       id: "harbor-points",
       type: "symbol",
       source: "harbors",
@@ -78,7 +82,7 @@ export function setupHarbors(map, onChoose) {
       },
     });
 
-    map.addLayer({
+    addThemedLayer(map, {
       id: "harbor-labels",
       type: "symbol",
       source: "harbors",
@@ -93,8 +97,8 @@ export function setupHarbors(map, onChoose) {
         "text-optional": true,
       },
       paint: {
-        "text-color": "#e7eff1",
-        "text-halo-color": "#0b0f12",
+        "text-color": { light: "#1b1b1a", dark: "#e7eff1" },
+        "text-halo-color": { light: "#ffffff", dark: "#0b0f12" },
         "text-halo-width": 1.25,
       },
     });
@@ -160,7 +164,12 @@ export function setupHarbors(map, onChoose) {
 
       allFeatures = features;
       byLabel = new Map(features.map((feature) => [labelOf(feature).toLowerCase(), feature]));
-      populateDatalist();
+      suggestionItems = features.map((feature) => ({
+        label: labelOf(feature),
+        name: feature.properties.name,
+        meta: [feature.properties.locality, feature.properties.category].filter(Boolean).join(" · "),
+      }));
+      suggestions.refresh();
 
       await addLayers({ ...data, features });
     } catch (error) {

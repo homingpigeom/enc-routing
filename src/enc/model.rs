@@ -1,14 +1,15 @@
+//! Bounding boxes, obstacles and their spatial indexes.
+
 use anyhow::Result;
 use geo::{BoundingRect, Line, Polygon};
 use geozero::wkb::{self, FromWkb};
 use rstar::{AABB, RTree, RTreeObject};
 
-use crate::LonLat;
+use crate::{LonLat, channel_class::ChannelClass};
 
 pub const LAND_SOURCE: &str = "lndare (land)";
 
-/// Floor on the corridor margin, so a very short route still gets enough room
-/// around it to manoeuvre.
+/// Smallest margin around a route, in degrees.
 pub const CORRIDOR_MIN_MARGIN_DEG: f64 = 0.1;
 
 #[derive(Clone, Debug)]
@@ -29,17 +30,15 @@ impl BBox {
         }
     }
 
-    /// The search area for a route, as `fraction` of the direct span on every
-    /// side but never tighter than [`CORRIDOR_MIN_MARGIN_DEG`].
+    /// The search area for a route: the box around both ends, grown by `fraction`
+    /// of the distance between them, at least [`CORRIDOR_MIN_MARGIN_DEG`].
     pub fn corridor(a: LonLat, b: LonLat, fraction: f64) -> Self {
         let span = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
         Self::from_points(a, b, (span * fraction).max(CORRIDOR_MIN_MARGIN_DEG))
     }
 
-    /// The search area for a multi-stop route: the bounding box of every
-    /// stop, padded by `fraction` of its own diagonal on every side but
-    /// never tighter than [`CORRIDOR_MIN_MARGIN_DEG`]. With exactly two
-    /// stops this matches [`Self::corridor`].
+    /// The search area for a route with waypoints: the box around every stop,
+    /// grown by `fraction` of its diagonal, at least [`CORRIDOR_MIN_MARGIN_DEG`].
     pub fn corridor_through(stops: &[LonLat], fraction: f64) -> Self {
         let mut min_x = f64::INFINITY;
         let mut min_y = f64::INFINITY;
@@ -68,8 +67,7 @@ impl BBox {
             && point[1] <= self.max_y
     }
 
-    /// This box cut down to `outer`, so a derived area never reaches past the
-    /// region the request actually covers.
+    /// The part of this box inside `outer`.
     pub fn clamped_to(&self, outer: &BBox) -> Self {
         Self {
             min_x: self.min_x.max(outer.min_x),
@@ -103,9 +101,10 @@ pub struct Obstacle {
     polygon: Polygon<f64>,
     pub source: &'static str,
     pub depth: Option<(Option<f64>, Option<f64>)>,
+    /// What a channel zone is for; `None` on obstacles.
+    pub class: Option<ChannelClass>,
     envelope: AABB<LonLat>,
-    /// Position in the owning index, so a boundary segment can be traced back
-    /// to its polygon. Assigned when the index is built.
+    /// Position in the index. Set when the index is built.
     id: usize,
 }
 
@@ -130,9 +129,16 @@ impl Obstacle {
             polygon,
             source,
             depth,
+            class: None,
             envelope,
             id: 0,
         })
+    }
+
+    /// The same polygon as a channel zone of `class`.
+    pub fn with_class(mut self, class: ChannelClass) -> Self {
+        self.class = Some(class);
+        self
     }
 
     pub fn polygon(&self) -> &Polygon<f64> {
@@ -143,8 +149,7 @@ impl Obstacle {
         self.id
     }
 
-    /// Eastward extent of this polygon; a ray cast from inside it never needs
-    /// to look further.
+    /// Eastern edge of the bounding box.
     pub(crate) fn max_x(&self) -> f64 {
         self.envelope.upper()[0]
     }
@@ -170,8 +175,7 @@ impl ObstacleIndex {
     }
 }
 
-/// Numbers the polygons, then builds the polygon tree and the edge tree that
-/// containment and clearance tests query.
+/// Numbers the polygons and builds the polygon tree and the edge tree.
 fn index_polygons(mut polygons: Vec<Obstacle>) -> (RTree<Obstacle>, RTree<ObstacleBoundary>) {
     for (id, polygon) in polygons.iter_mut().enumerate() {
         polygon.id = id;
@@ -186,8 +190,7 @@ fn index_polygons(mut polygons: Vec<Obstacle>) -> (RTree<Obstacle>, RTree<Obstac
 #[derive(Clone, Copy)]
 pub(crate) struct ObstacleBoundary {
     pub(crate) line: Line<f64>,
-    /// Which polygon this edge belongs to. Crossings must be counted per
-    /// polygon: pooling them would let two overlapping polygons cancel out.
+    /// The id of the polygon this edge belongs to.
     pub(crate) polygon: usize,
     envelope: AABB<LonLat>,
 }
@@ -231,6 +234,21 @@ pub(crate) fn append_polygons(
     source: &'static str,
 ) -> Result<()> {
     append_polygons_with(obstacles, wkb_bytes, source, None)
+}
+
+/// Appends the polygons of a channel zone, each tagged with `class`.
+pub(crate) fn append_channel_polygons(
+    zones: &mut Vec<Obstacle>,
+    wkb_bytes: &[u8],
+    source: &'static str,
+    class: ChannelClass,
+) -> Result<()> {
+    let first = zones.len();
+    append_polygons(zones, wkb_bytes, source)?;
+    for zone in &mut zones[first..] {
+        zone.class = Some(class);
+    }
+    Ok(())
 }
 
 pub(crate) fn append_polygons_with(

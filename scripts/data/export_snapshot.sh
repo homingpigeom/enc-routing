@@ -41,16 +41,18 @@ export_layer() {
 }
 
 export_layer lndare_merged "geom"
-export_layer fairwy_merged "geom"
-export_layer drgare_merged "geom"
+export_layer fairwy_merged "chan_class, geom"
+export_layer drgare_merged "chan_class, geom"
 export_layer depare_merged "drval1, drval2, geom"
 export_layer obstrn_merged "valsou, geom"
 export_layer wrecks_merged "valsou, geom"
+export_layer resare_merged "geom"
+export_layer overhead_merged "kind, clearance, geom"
 
 # Optional: built by build_channel_centerline.sh. Whole components touching the
 # region, so the centerline layer is never cut at the region edge; ordered by
 # id so the snapshot's fid order matches the PostGIS row order.
-export_layer channel_centerline_edges "component, geom" \
+export_layer channel_centerline_edges "component, chan_class, geom" \
     "geom && $ENVELOPE
      OR component IN (SELECT component FROM channel_centerline_edges
                       WHERE geom && $ENVELOPE)

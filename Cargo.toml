@@ -33,6 +33,7 @@ tokio = { version = "1", features = ["full"] }
 geo = "0.33"
 rstar = "0.12"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 anyhow = "1"
 geozero = { version = "0.15", features = ["with-geo", "with-wkb"] }
 log = "0.4"

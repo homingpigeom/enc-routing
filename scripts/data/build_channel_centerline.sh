@@ -51,8 +51,11 @@ CREATE TABLE IF NOT EXISTS channel_centerline_edges (
     tile_x    integer NOT NULL,
     tile_y    integer NOT NULL,
     component bigint,
+    -- What the channel is for (scripts/data/sql/channel_class.sql).
+    chan_class text,
     geom      geometry(LineString, 4326) NOT NULL
 );
+ALTER TABLE channel_centerline_edges ADD COLUMN IF NOT EXISTS chan_class text;
 CREATE INDEX IF NOT EXISTS channel_centerline_edges_geom_idx
     ON channel_centerline_edges USING GIST (geom);
 CREATE INDEX IF NOT EXISTS channel_centerline_edges_tile_idx
@@ -159,6 +162,25 @@ FROM noded
 CROSS JOIN LATERAL ST_DumpSegments(geom) AS segment
 WHERE NOT ST_IsEmpty(segment.geom)
   AND ST_Length(segment.geom) > 0;
+
+-- 2b. Each new edge takes the class of the channel polygons at its midpoint.
+--     Where several overlap (a fairway over a dredged cut), the most
+--     restrictive wins, so a deep dredged cut makes its fairway a ship channel.
+--     A midpoint on no polygon (rounding at an outline) counts as general.
+
+UPDATE channel_centerline_edges AS edges
+SET chan_class = COALESCE((
+    SELECT c.chan_class
+    FROM (SELECT chan_class, geom FROM fairwy_merged
+          UNION ALL
+          SELECT chan_class, geom FROM drgare_merged) c
+    WHERE ST_Intersects(c.geom, ST_LineInterpolatePoint(edges.geom, 0.5))
+    ORDER BY CASE c.chan_class WHEN 'ship' THEN 4 WHEN 'none' THEN 3
+                               WHEN 'general' THEN 2 ELSE 1 END DESC
+    LIMIT 1
+), 'general')
+FROM centerline_tiles AS tiles
+WHERE edges.tile_x = tiles.tile_x AND edges.tile_y = tiles.tile_y;
 
 ANALYZE channel_centerline_edges;
 

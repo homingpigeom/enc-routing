@@ -7,22 +7,19 @@ use rstar::AABB;
 
 use crate::{
     LonLat,
-    enc::{ChannelIndex, collision::in_channel},
+    channel_class::ChannelClass,
+    enc::{ChannelIndex, collision::channel_class_at},
     geometry::interpolate,
 };
 
 #[derive(Clone, Copy)]
 pub struct ChannelConfig {
     pub enabled: bool,
-    pub cleanup: bool,
 }
 
 impl Default for ChannelConfig {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            cleanup: true,
-        }
+        Self { enabled: true }
     }
 }
 
@@ -30,18 +27,20 @@ impl Default for ChannelConfig {
 pub struct ChannelSection {
     pub start: LonLat,
     pub end: LonLat,
-    pub in_channel: bool,
+    /// The channel water this section lies in, or `None` outside channels.
+    pub class: Option<ChannelClass>,
+}
+
+impl ChannelSection {
+    pub fn in_channel(&self) -> bool {
+        self.class.is_some()
+    }
 }
 
 const CUT_EPSILON: f64 = 1e-10;
 
 /// Splits the straight edge from `from` to `to` at every channel boundary it
 /// crosses, and marks each piece as inside or outside a channel.
-///
-/// Crossings come from the index of individual boundary segments, so only the
-/// segments whose envelope overlaps the edge's are tested. Testing every
-/// segment of each nearby zone instead costs time proportional to the zone's
-/// vertex count, and merged fairway polygons carry thousands.
 pub fn edge_sections(channels: &ChannelIndex, from: LonLat, to: LonLat) -> Vec<ChannelSection> {
     if from == to {
         return Vec::new();
@@ -78,8 +77,8 @@ fn add_crossings(
     }
 }
 
-/// The pieces of the edge between consecutive cuts, each classified by its
-/// midpoint.
+/// The pieces of the edge between consecutive cuts. Each takes the class at
+/// its midpoint.
 fn sections_from_cuts(
     channels: &ChannelIndex,
     from: LonLat,
@@ -98,26 +97,23 @@ fn sections_from_cuts(
                 ChannelSection {
                     start,
                     end,
-                    in_channel: in_channel(midpoint, channels),
+                    class: channel_class_at(midpoint, channels),
                 }
             })
         })
         .collect()
 }
 
-/// Whether the straight edge from `from` to `to` is inside a channel over its
-/// whole length.
-///
-/// An edge that crosses no channel boundary is wholly inside or wholly
-/// outside, so a single midpoint test decides it; only an edge that straddles
-/// a boundary is cut into sections. The envelope query is a sound reject,
-/// because a boundary segment crossing the edge must have an overlapping
-/// envelope. The distinction matters because this runs once per relaxed A*
-/// edge, against fairway polygons carrying upwards of a thousand ring
-/// segments each.
-pub fn edge_stays_in_channel(channels: &ChannelIndex, from: LonLat, to: LonLat) -> bool {
+/// The class of channel water the straight edge from `from` to `to` stays in
+/// over its whole length, or `None` if any part of it is outside channels.
+/// An edge through several classes takes the most restrictive one.
+pub fn edge_channel_class(
+    channels: &ChannelIndex,
+    from: LonLat,
+    to: LonLat,
+) -> Option<ChannelClass> {
     if from == to {
-        return false;
+        return None;
     }
 
     let edge = edge_line(from, to);
@@ -126,11 +122,22 @@ pub fn edge_stays_in_channel(channels: &ChannelIndex, from: LonLat, to: LonLat) 
         .locate_in_envelope_intersecting(&edge_envelope(from, to))
         .any(|boundary| boundary.line.intersects(&edge));
     if !straddles {
-        return in_channel(interpolate(from, to, 0.5), channels);
+        return channel_class_at(interpolate(from, to, 0.5), channels);
     }
 
     let sections = edge_sections(channels, from, to);
-    !sections.is_empty() && sections.iter().all(|section| section.in_channel)
+    sections
+        .iter()
+        .map(|section| section.class)
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .max()
+}
+
+/// Whether the straight edge from `from` to `to` is inside a channel, of any
+/// class, over its whole length.
+pub fn edge_stays_in_channel(channels: &ChannelIndex, from: LonLat, to: LonLat) -> bool {
+    edge_channel_class(channels, from, to).is_some()
 }
 
 fn edge_line(from: LonLat, to: LonLat) -> Line<f64> {
@@ -170,8 +177,7 @@ mod tests {
     use super::*;
     use crate::test_support::channel_index;
 
-    /// The previous `edge_sections`: every segment of each zone whose envelope
-    /// overlaps the edge. Kept as the reference the indexed version must match.
+    /// Checks every segment of each zone whose envelope overlaps the edge.
     pub(super) fn edge_sections_by_ring_scan(
         channels: &ChannelIndex,
         from: LonLat,
@@ -211,7 +217,7 @@ mod tests {
         LineString::from(points)
     }
 
-    /// A fairway-like zone: a 3,000-vertex outer ring with a 500-vertex hole.
+    /// A zone with a `vertices`-point outer ring and a hole.
     pub(super) fn wiggly_channel(vertices: usize) -> ChannelIndex {
         channel_index(vec![Polygon::new(
             wiggly_ring(vertices, 0.01),
@@ -222,8 +228,7 @@ mod tests {
     #[test]
     fn indexed_sections_match_the_ring_scan() {
         let channels = wiggly_channel(3_000);
-        // A fixed linear congruential sequence: reproducible edges of up to
-        // ~0.006° (about 600 m) scattered across, inside, and around the zone.
+        // Reproducible random edges of up to about 600 m around the zone.
         let mut state = 0x2545_f491_4f6c_dd1du64;
         let mut next = || {
             state = state
@@ -271,7 +276,7 @@ mod tests {
         let sections = edge_sections(&channels, [0.0, 0.0], [0.01, 0.0]);
 
         assert_eq!(sections.len(), 1);
-        assert!(!sections[0].in_channel);
+        assert!(!sections[0].in_channel());
         assert_eq!(sections[0].start, [0.0, 0.0]);
         assert_eq!(sections[0].end, [0.01, 0.0]);
     }
@@ -282,7 +287,7 @@ mod tests {
         let sections = edge_sections(&channels, [0.004, 0.0], [0.006, 0.0]);
 
         assert_eq!(sections.len(), 1);
-        assert!(sections[0].in_channel);
+        assert!(sections[0].in_channel());
         assert!(edge_stays_in_channel(&channels, [0.004, 0.0], [0.006, 0.0]));
     }
 
@@ -292,9 +297,9 @@ mod tests {
         let sections = edge_sections(&channels, [0.0, 0.0], [0.01, 0.0]);
 
         assert_eq!(sections.len(), 3);
-        assert!(!sections[0].in_channel);
-        assert!(sections[1].in_channel);
-        assert!(!sections[2].in_channel);
+        assert!(!sections[0].in_channel());
+        assert!(sections[1].in_channel());
+        assert!(!sections[2].in_channel());
 
         assert_eq!(sections[0].start, [0.0, 0.0]);
         assert!((sections[0].end[0] - 0.003).abs() < 1e-9);
@@ -320,6 +325,74 @@ mod tests {
             [0.005, 0.0]
         ));
     }
+
+    /// A general fairway over its whole width, with a ship-class dredged cut
+    /// in its middle third.
+    fn fairway_over_a_dredged_cut() -> ChannelIndex {
+        crate::test_support::classed_channel_index(vec![
+            (
+                polygon![
+                    (x: 0.000, y: -0.001),
+                    (x: 0.009, y: -0.001),
+                    (x: 0.009, y:  0.001),
+                    (x: 0.000, y:  0.001),
+                    (x: 0.000, y: -0.001),
+                ],
+                ChannelClass::General,
+            ),
+            (
+                polygon![
+                    (x: 0.003, y: -0.001),
+                    (x: 0.006, y: -0.001),
+                    (x: 0.006, y:  0.001),
+                    (x: 0.003, y:  0.001),
+                    (x: 0.003, y: -0.001),
+                ],
+                ChannelClass::Ship,
+            ),
+        ])
+    }
+
+    #[test]
+    fn overlapping_zones_take_the_most_restrictive_class() {
+        let channels = fairway_over_a_dredged_cut();
+        assert_eq!(
+            edge_channel_class(&channels, [0.001, 0.0], [0.002, 0.0]),
+            Some(ChannelClass::General)
+        );
+        assert_eq!(
+            edge_channel_class(&channels, [0.004, 0.0], [0.005, 0.0]),
+            Some(ChannelClass::Ship)
+        );
+        // Through both classes: the stricter one prices the whole edge.
+        assert_eq!(
+            edge_channel_class(&channels, [0.001, 0.0], [0.005, 0.0]),
+            Some(ChannelClass::Ship)
+        );
+        // Leaving the channel water at either end: not in a channel.
+        assert_eq!(
+            edge_channel_class(&channels, [0.001, 0.0], [0.010, 0.0]),
+            None
+        );
+    }
+
+    #[test]
+    fn sections_carry_the_class_of_their_water() {
+        let channels = fairway_over_a_dredged_cut();
+        let classes: Vec<_> = edge_sections(&channels, [0.001, 0.0], [0.010, 0.0])
+            .iter()
+            .map(|section| section.class)
+            .collect();
+        assert_eq!(
+            classes,
+            vec![
+                Some(ChannelClass::General),
+                Some(ChannelClass::Ship),
+                Some(ChannelClass::General),
+                None,
+            ]
+        );
+    }
 }
 
 #[cfg(test)]
@@ -334,8 +407,7 @@ mod bench {
     fn indexed_edge_sections_versus_ring_scan() {
         for vertices in [3_000usize, 30_000] {
             let channels = wiggly_channel(vertices);
-            // Radial edges of ~400 m straddling the outer boundary, as a
-            // coarse search step crossing a fairway edge does.
+            // Edges of about 400 m across the outer boundary.
             let edges: Vec<(LonLat, LonLat)> = (0..2_000)
                 .map(|i| {
                     let t = i as f64 / 2_000.0 * std::f64::consts::TAU;

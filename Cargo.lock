@@ -480,6 +480,7 @@ dependencies = [
  "log",
  "rstar",
  "serde",
+ "serde_json",
  "sqlx",
  "tokio",
  "tower-http",

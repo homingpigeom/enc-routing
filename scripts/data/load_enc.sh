@@ -9,6 +9,7 @@ set -euo pipefail
 #   ./scripts/data/load_enc.sh data/enc/US4CB5M1.000    # specific files
 #   ./scripts/data/load_enc.sh --jobs 8                 # 8 cells in parallel
 #   ./scripts/data/load_enc.sh --merge                  # run merge_bands.sh after
+#   ENC_LAYERS="RESARE" ./scripts/data/load_enc.sh      # (re)load only these layers
 #
 # Each --jobs worker holds one DB connection.
 
@@ -21,7 +22,14 @@ TARGET_SRS="${TARGET_SRS:-EPSG:4326}"
 PG_CONN="PG:dbname=$DB_NAME user=$DB_USER password=$DB_PASS host=$DB_HOST port=$DB_PORT"
 
 # M_COVR is each cell's coverage footprint; merge_bands.sh needs it.
-LAYERS=(LNDARE DEPARE OBSTRN WRECKS FAIRWY DRGARE BOYLAT BCNLAT M_COVR)
+# RESARE: restricted areas; merge_bands.sh keeps those where entry is prohibited.
+# BRIDGE, CBLOHD, PIPOHD: bridges and overhead cables and pipes.
+LAYERS=(LNDARE DEPARE OBSTRN WRECKS FAIRWY DRGARE RESARE BRIDGE CBLOHD PIPOHD BOYLAT BCNLAT M_COVR)
+# ENC_LAYERS replaces the list, to add a layer to an existing database without
+# reloading the others. Only the named tables are overwritten.
+if [[ -n "${ENC_LAYERS:-}" ]]; then
+    read -r -a LAYERS <<< "$ENC_LAYERS"
+fi
 
 # load_file FILE [create|append]
 #

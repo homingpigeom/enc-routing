@@ -1,10 +1,11 @@
 import { BY_COMPONENT, CENTERLINE_LABEL_MIN_ZOOM, CENTERLINE_MIN_ZOOM } from "./config.js";
+import { addThemedLayer } from "./theme.js";
 import { empty } from "./util.js";
 
 export function addCenterlineLayers(map) {
   map.addSource("centerline", { type: "geojson", data: empty() });
 
-  map.addLayer({
+  addThemedLayer(map, {
     id: "centerline-edges",
     type: "line",
     source: "centerline",
@@ -18,7 +19,7 @@ export function addCenterlineLayers(map) {
 
   // No text-font: the default stack is whatever the basemap's glyph endpoint
   // serves, and naming a missing one silently drops every label.
-  map.addLayer({
+  addThemedLayer(map, {
     id: "centerline-labels",
     type: "symbol",
     source: "centerline",

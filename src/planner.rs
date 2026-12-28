@@ -1,17 +1,20 @@
-//! Grid search, channel-centerline replacement, and Bézier finishing.
+//! Grid search and finishing.
 
 mod finish;
+mod waypoints;
 
 use std::time::{Duration, Instant};
 
 use crate::{
     CenterlineNetwork, LonLat,
     channel::{ChannelConfig, edge_sections},
+    channel_class::ChannelClass,
     enc::{BBox, ChannelIndex, ObstacleIndex},
     geometry::{append_points, polyline_len},
     grid::{GridConfig, plan as plan_grid},
 };
-use finish::{replace_channel_zigzags, shorten_between_centerlines};
+use finish::shorten_between_centerlines;
+use waypoints::Thinning;
 
 pub struct PlanningWorld<'a> {
     pub bbox: &'a BBox,
@@ -44,6 +47,10 @@ pub enum PlanError {
         endpoint: Endpoint,
         point: LonLat,
     },
+    /// The start and destination are the same.
+    SamePoint {
+        point: LonLat,
+    },
     NoRoute {
         start: LonLat,
         destination: LonLat,
@@ -54,9 +61,7 @@ pub enum PlanError {
         width_km: f64,
         height_km: f64,
     },
-    /// One leg of a multi-stop (`plan_waypoints`) route failed. `leg` is 1-indexed
-    /// (leg 1 is start -> the first waypoint) so the message matches how a
-    /// caller would count their own waypoints.
+    /// One leg of a route with waypoints failed. `leg` starts at 1.
     Leg {
         leg: usize,
         legs: usize,
@@ -87,14 +92,19 @@ impl std::fmt::Display for PlanError {
                     "{endpoint} point [{:.6}, {:.6}] is inside a {source} obstacle",
                     point[0], point[1]
                 )?;
-                if let Some((min, max)) = depth {
-                    write!(f, " (depth range {min:?}..{max:?})")?;
+                if let Some((Some(min), Some(max))) = depth {
+                    write!(f, " (charted depth {min} to {max} m)")?;
                 }
                 Ok(())
             }
             PlanError::Unreachable { endpoint, point } => write!(
                 f,
                 "{endpoint} point [{:.6}, {:.6}] has no safe cell or channel to attach to",
+                point[0], point[1]
+            ),
+            PlanError::SamePoint { point } => write!(
+                f,
+                "start and destination are the same point [{:.6}, {:.6}]",
                 point[0], point[1]
             ),
             PlanError::NoRoute { .. } => {
@@ -133,10 +143,10 @@ impl SegmentSource {
 pub struct RouteSegment {
     pub source: SegmentSource,
     pub points: Vec<LonLat>,
-    /// This run came off a charted centerline. Finishing leaves it alone:
-    /// shortcutting would cut the corners the survey recorded, and rounding
-    /// would pull the route off the centre of the channel.
+    /// This part follows a charted centerline. It is rounded but not shortened.
     pub on_centerline: bool,
+    /// The class of the channel water, or `None` in open water.
+    pub class: Option<ChannelClass>,
 }
 
 impl RouteSegment {
@@ -151,13 +161,14 @@ impl RouteSegment {
 #[derive(Clone)]
 pub struct RouteResult {
     pub path: Vec<LonLat>,
+    /// The route with few points, for a chart plotter. Every stop is one.
+    pub waypoints: Vec<LonLat>,
     pub segments: Vec<RouteSegment>,
     pub timing: RouteTiming,
 }
 
 impl RouteResult {
-    /// The one line worth logging at INFO about a finished route. Binaries own
-    /// their INFO output, so both print this rather than wording it twice.
+    /// One-line summary of the route, for the log.
     pub fn summary(&self) -> String {
         let channels = self
             .segments
@@ -182,8 +193,6 @@ pub struct RouteTiming {
     pub endpoint_attachment: Duration,
     pub grid_search: Duration,
     pub channel_split: Duration,
-    pub map_matching: Duration,
-    pub channel_cleanup: Duration,
     pub open_water_shortening: Duration,
     pub open_water_tightening: Duration,
     pub bezier_smoothing: Duration,
@@ -200,6 +209,11 @@ pub struct PlanRequest<'world, 'data> {
 }
 
 pub fn plan(request: PlanRequest<'_, '_>) -> Result<RouteResult, PlanError> {
+    if request.start == request.destination {
+        return Err(PlanError::SamePoint {
+            point: request.start,
+        });
+    }
     let started = Instant::now();
     crate::debug::bbox("grid_bounds", request.world.bbox);
     let channels = request
@@ -218,39 +232,34 @@ pub fn plan(request: PlanRequest<'_, '_>) -> Result<RouteResult, PlanError> {
         request.grid_config,
     )?;
     let split_started = Instant::now();
-    let mut segments = split_segments(&searched.path, &searched.centerline, channels);
+    let segments = split_segments(&searched.path, &searched.centerline, channels);
     let channel_split = split_started.elapsed();
 
-    let channel_finish = replace_channel_zigzags(
-        &mut segments,
-        request.channel_config,
-        if request.grid_config.smooth {
-            request.grid_config.corner_radius_m
-        } else {
-            0.0
-        },
-        request.grid_config.tighten,
-        channels,
-        request.world.centerline,
+    // Split the shortened path again for display.
+    let (shortened, from_centerline, water_finish) = shorten_between_centerlines(
+        &segments,
         request.world.obstacles,
+        channels,
+        request.grid_config,
     );
-
-    // Shortening changes the geometry, so the display split is recomputed from
-    // the result rather than carried over from before it.
-    let (shortened, from_centerline, water_finish) =
-        shorten_between_centerlines(&segments, request.world.obstacles, request.grid_config);
     let stitch_started = Instant::now();
     let segments = split_segments(&shortened, &from_centerline, channels);
     let path = stitch(&segments);
     let stitch = stitch_started.elapsed();
+    let waypoints = Thinning {
+        obstacles: request.world.obstacles,
+        channels,
+        rates: &request.grid_config.channel_rates,
+        simplify: request.grid_config.simplify,
+        min_leg_m: request.grid_config.min_leg_m,
+    }
+    .waypoints(&path);
 
     let timing = RouteTiming {
         grid_layout: searched.timing.layout,
         endpoint_attachment: searched.timing.endpoint_attachment,
         grid_search: searched.timing.search,
         channel_split,
-        map_matching: channel_finish.map_matching,
-        channel_cleanup: channel_finish.cleanup,
         open_water_shortening: water_finish.shortening,
         open_water_tightening: water_finish.tightening,
         bezier_smoothing: water_finish.bezier_smoothing,
@@ -260,6 +269,7 @@ pub fn plan(request: PlanRequest<'_, '_>) -> Result<RouteResult, PlanError> {
 
     let result = RouteResult {
         path,
+        waypoints,
         segments,
         timing,
     };
@@ -268,24 +278,11 @@ pub fn plan(request: PlanRequest<'_, '_>) -> Result<RouteResult, PlanError> {
     Ok(result)
 }
 
-/// Plans a route through an ordered sequence of required stops: `start`,
-/// then each of `waypoints` in order, then `destination`. Legs don't
-/// interact: each one's search keeps its own start and destination fixed at
-/// the exact input coordinate (see `node_point` in `grid::search`), and
-/// finishing (shortening/smoothing) never moves a leg's endpoint, so two legs
-/// sharing a waypoint always meet at the identical `LonLat` regardless of
-/// what order or how many at once they're computed in. That's what makes it
-/// sound to plan every leg concurrently, one OS thread each, via
-/// `std::thread::scope`; only merging the results back together (segment
-/// renumbering, timing totals, `stitch`'s point-level dedupe at each join)
-/// has to happen in order, afterward.
+/// Plans a route from `start` through each of `waypoints` in order to
+/// `destination`. Legs are planned in parallel, one thread each.
 ///
-/// `world.bbox` is treated as the outer region whose obstacles/channels/
-/// centerline were loaded, not the search area itself: each leg gets its own
-/// `BBox::corridor(leg_start, leg_destination, corridor)`, clamped inside
-/// `world.bbox`. Without this, a route with waypoints spread far apart
-/// would have every leg's coarse grid search span the whole route instead of
-/// just that leg.
+/// `world.bbox` is the area the data was loaded for. Each leg searches its own
+/// corridor inside it.
 pub fn plan_waypoints(
     start: LonLat,
     waypoints: &[LonLat],
@@ -301,31 +298,17 @@ pub fn plan_waypoints(
         .collect();
     let legs = stops.len() - 1;
 
-    // Computed up front so the bboxes outlive the scoped threads below that
-    // borrow them (each leg needs its own; see the doc comment above).
+    // The search area of each leg.
     let leg_bboxes: Vec<BBox> = stops
         .windows(2)
         .map(|pair| BBox::corridor(pair[0], pair[1], corridor).clamped_to(world.bbox))
         .collect();
 
-    // Debug capture (`debug::start_capture`/`take_capture`, used by the
-    // server to return search geometry alongside the route) is thread-local,
-    // so a leg running on its own thread wouldn't be seen by the
-    // orchestrating thread's capture buffer otherwise. Each leg opens its
-    // own capture if the orchestrating thread has one open, and hands its
-    // features back to be merged in afterward.
+    // Each leg thread gets its own debug capture and the request ID.
     let was_capturing = crate::debug::capturing();
-    // The `[route-N]` log tag is thread-local as well, so each leg re-applies
-    // the orchestrating thread's request ID.
     let request_id = crate::log_context::current_request_id();
 
-    // One thread per leg. `thread::scope` blocks until every spawned thread
-    // finishes, which is what lets these closures borrow `world`/
-    // `grid_config`/`channel_config`/`leg_bboxes` directly instead of
-    // cloning or wrapping them in `Arc`. Each thread resets and reads its
-    // own (always-fresh) allocator peak alongside its `plan()` call, since
-    // peak tracking is thread-local and wouldn't otherwise see work done
-    // off the orchestrating thread.
+    // One thread per leg. Each measures its own peak memory.
     let mut leg_results: Vec<(Result<RouteResult, PlanError>, usize, Vec<String>)> =
         std::thread::scope(|scope| {
             let handles: Vec<_> = stops
@@ -366,10 +349,7 @@ pub fn plan_waypoints(
                 .collect()
         });
 
-    // Fold every leg's peak into the orchestrating thread's own tracker
-    // before the merge below, so a request that ultimately fails on one leg
-    // still reports what the other, already-finished legs actually used.
-    // Same reasoning for re-merging each leg's captured debug features here.
+    // Add the peak memory and debug features of every leg to this thread's.
     let total_leg_peak: usize = leg_results.iter().map(|(_, peak, _)| *peak).sum();
     crate::alloc::add_external_peak(total_leg_peak);
     for (_, _, features) in &mut leg_results {
@@ -377,6 +357,7 @@ pub fn plan_waypoints(
     }
 
     let mut path = Vec::new();
+    let mut route_waypoints = Vec::new();
     let mut segments = Vec::new();
     let mut timing = RouteTiming::default();
     let mut channel_offset = 0;
@@ -390,6 +371,7 @@ pub fn plan_waypoints(
         })?;
 
         append_points(&mut path, &leg.path);
+        append_points(&mut route_waypoints, &leg.waypoints);
 
         let mut leg_channel_count = 0;
         let mut leg_water_count = 0;
@@ -413,8 +395,6 @@ pub fn plan_waypoints(
         timing.endpoint_attachment += leg.timing.endpoint_attachment;
         timing.grid_search += leg.timing.grid_search;
         timing.channel_split += leg.timing.channel_split;
-        timing.map_matching += leg.timing.map_matching;
-        timing.channel_cleanup += leg.timing.channel_cleanup;
         timing.open_water_shortening += leg.timing.open_water_shortening;
         timing.open_water_tightening += leg.timing.open_water_tightening;
         timing.bezier_smoothing += leg.timing.bezier_smoothing;
@@ -424,6 +404,7 @@ pub fn plan_waypoints(
 
     Ok(RouteResult {
         path,
+        waypoints: route_waypoints,
         segments,
         timing,
     })
@@ -437,8 +418,7 @@ fn per_check(total: Duration, checks: usize) -> Duration {
         .unwrap_or(Duration::ZERO)
 }
 
-/// Emits the timing breakdown at INFO when the caller asked for timing, and at
-/// DEBUG otherwise, so it is always recoverable without ever being forced on.
+/// Logs the timing breakdown, at INFO when `wanted`, else at DEBUG.
 fn log_timing_summary(timing: &RouteTiming, grid: &crate::grid::GridRoute, wanted: bool) {
     let level = if wanted {
         log::Level::Info
@@ -449,9 +429,7 @@ fn log_timing_summary(timing: &RouteTiming, grid: &crate::grid::GridRoute, wante
         return;
     }
 
-    // Classification and clearance happen inside the A* loop, so they are
-    // reported as a breakdown of it rather than alongside. Per-check averages
-    // are included because the rate, not the total, says which test is slow.
+    // Obstacle and channel tests are part of the A* loop time.
     log::log!(
         level,
         "Timing summary (planner): A* loop {:.1?} across {} pass(es), of which obstacle tests {:.1?} over {} cells ({:.1?} each), channel tests {:.1?} over {} cells ({:.1?} each), grid-edge clearance {:.1?} over {} checks ({:.1?} each), channel-edge tests {:.1?} over {} edges ({:.1?} each); plus layout {:.1?} and endpoint links {:.1?}",
@@ -507,10 +485,8 @@ fn log_timing_summary(timing: &RouteTiming, grid: &crate::grid::GridRoute, wante
     }
     log::log!(
         level,
-        "Timing summary (planner): path split {:.1?}; channel map matching {:.1?}; channel cleanup {:.1?}; open-water shortcutting {:.1?}; open-water tightening {:.1?}; Bézier smoothing {:.1?}; stitch {:.1?}; planner total {:.1?}",
+        "Timing summary (planner): path split {:.1?}; open-water shortcutting {:.1?}; open-water tightening {:.1?}; Bézier smoothing {:.1?}; stitch {:.1?}; planner total {:.1?}",
         timing.channel_split,
-        timing.map_matching,
-        timing.channel_cleanup,
         timing.open_water_shortening,
         timing.open_water_tightening,
         timing.bezier_smoothing,
@@ -529,6 +505,7 @@ fn split_segments(
             source: SegmentSource::GridWater(1),
             points: path.to_vec(),
             on_centerline: false,
+            class: None,
         }];
     };
     if path.len() < 2 {
@@ -539,19 +516,14 @@ fn split_segments(
     let mut channel_number = 0usize;
     let mut water_number = 0usize;
     for (index, edge) in path.windows(2).enumerate() {
-        // Only an edge with a centerline vertex at both ends is centerline
-        // geometry; the connector leading onto one is not.
+        // An edge is on the centerline when both of its ends are.
         let on_centerline = centerline
             .get(index)
             .zip(centerline.get(index + 1))
             .is_some_and(|(from, to)| *from && *to);
         for section in edge_sections(channels, edge[0], edge[1]) {
             let continues = result.last().is_some_and(|segment| {
-                segment.on_centerline == on_centerline
-                    && matches!(
-                        (&segment.source, section.in_channel),
-                        (SegmentSource::Channel(_), true) | (SegmentSource::GridWater(_), false)
-                    )
+                segment.on_centerline == on_centerline && segment.class == section.class
             });
             if continues {
                 result
@@ -561,7 +533,7 @@ fn split_segments(
                     .push(section.end);
                 continue;
             }
-            let source = if section.in_channel {
+            let source = if section.in_channel() {
                 channel_number += 1;
                 SegmentSource::Channel(channel_number)
             } else {
@@ -572,6 +544,7 @@ fn split_segments(
                 source,
                 points: vec![section.start, section.end],
                 on_centerline,
+                class: section.class,
             });
         }
     }
@@ -633,6 +606,25 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    #[test]
+    fn the_same_start_and_destination_is_an_error() {
+        let obstacles = obstacle_index(Vec::new());
+        let bbox = BBox::corridor(A, B, 0.25);
+        let result = plan(PlanRequest {
+            start: A,
+            destination: A,
+            world: &PlanningWorld {
+                bbox: &bbox,
+                obstacles: &obstacles,
+                channels: None,
+                centerline: None,
+            },
+            grid_config: &GridConfig::default(),
+            channel_config: &ChannelConfig::default(),
+        });
+        assert!(matches!(result, Err(PlanError::SamePoint { .. })));
     }
 
     #[test]
@@ -727,6 +719,50 @@ mod tests {
         assert_points(&segments[0].points, &[[0.0, 0.0], [0.003, 0.0]]);
         assert_points(&segments[1].points, &[[0.003, 0.0], [0.007, 0.0]]);
         assert_points(&segments[2].points, &[[0.007, 0.0], [0.01, 0.0]]);
+        assert_eq!(segments[0].class, None);
+        assert_eq!(segments[1].class, Some(ChannelClass::General));
+    }
+
+    #[test]
+    fn a_change_of_class_starts_a_new_channel_segment() {
+        let index = crate::test_support::classed_channel_index(vec![
+            (
+                polygon![
+                    (x: 0.002, y: -0.001),
+                    (x: 0.005, y: -0.001),
+                    (x: 0.005, y:  0.001),
+                    (x: 0.002, y:  0.001),
+                    (x: 0.002, y: -0.001),
+                ],
+                ChannelClass::SmallCraft,
+            ),
+            (
+                polygon![
+                    (x: 0.005, y: -0.001),
+                    (x: 0.008, y: -0.001),
+                    (x: 0.008, y:  0.001),
+                    (x: 0.005, y:  0.001),
+                    (x: 0.005, y: -0.001),
+                ],
+                ChannelClass::Ship,
+            ),
+        ]);
+        let path = vec![[0.0, 0.0], [0.01, 0.0]];
+
+        let segments = split_segments(&path, &[false; 2], Some(&index));
+
+        let classes: Vec<_> = segments.iter().map(|segment| segment.class).collect();
+        assert_eq!(
+            classes,
+            [
+                None,
+                Some(ChannelClass::SmallCraft),
+                Some(ChannelClass::Ship),
+                None
+            ]
+        );
+        assert!(matches!(segments[1].source, SegmentSource::Channel(1)));
+        assert!(matches!(segments[2].source, SegmentSource::Channel(2)));
     }
 
     fn assert_points(got: &[LonLat], want: &[LonLat]) {

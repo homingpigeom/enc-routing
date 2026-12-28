@@ -5,13 +5,18 @@ use sqlx::{Row, SqlitePool, sqlite::SqlitePoolOptions};
 
 use crate::{
     CenterlineEdge, LabeledCenterlineEdge,
+    channel_class::ChannelClass,
     enc::{
         BBox, ChannelIndex, ObstacleIndex,
-        model::{LAND_SOURCE, Obstacle, append_polygons, append_polygons_with},
+        model::{
+            LAND_SOURCE, Obstacle, append_channel_polygons, append_polygons, append_polygons_with,
+        },
     },
 };
 
-use super::{COVERAGE_MARGIN_DEG, ChartSource, Charts, LoadOptions, decode_centerline_edge};
+use super::{
+    COVERAGE_MARGIN_DEG, ChartSource, Charts, LoadOptions, decode_centerline_edge, overhead_source,
+};
 
 macro_rules! spatial {
     ($table:literal, $cols:literal) => {
@@ -34,9 +39,7 @@ macro_rules! spatial {
 
 pub struct SnapshotSource {
     pool: SqlitePool,
-    /// Whether the snapshot carries `channel_centerline_edges`. Optional, like
-    /// the PostGIS table: a snapshot exported before it existed still routes,
-    /// without centerlines.
+    /// Whether the snapshot has centerlines.
     has_centerline: bool,
 }
 
@@ -57,6 +60,8 @@ impl SnapshotSource {
             "wrecks_merged",
             "fairwy_merged",
             "drgare_merged",
+            "resare_merged",
+            "overhead_merged",
         ] {
             if !table_exists(&pool, table).await? {
                 anyhow::bail!(
@@ -82,28 +87,60 @@ impl SnapshotSource {
         })
     }
 
-    pub async fn centerline_in_bbox(&self, bbox: &BBox) -> Result<Vec<CenterlineEdge>> {
+    /// Whether any land or depth area is charted in `bbox`.
+    pub async fn has_charts(&self, bbox: &BBox) -> Result<bool> {
+        for sql in [
+            spatial!("depare_merged", "1", "LIMIT 1"),
+            spatial!("lndare_merged", "1", "LIMIT 1"),
+        ] {
+            let row = sqlx::query(sql)
+                .bind(bbox.min_x)
+                .bind(bbox.min_y)
+                .bind(bbox.max_x)
+                .bind(bbox.max_y)
+                .fetch_optional(&self.pool)
+                .await?;
+            if row.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub async fn centerline_in_bbox(
+        &self,
+        bbox: &BBox,
+    ) -> Result<Vec<(CenterlineEdge, ChannelClass)>> {
         if !self.has_centerline {
             return Ok(Vec::new());
         }
-        let rows = sqlx::query(spatial!("channel_centerline_edges", "geom", "ORDER BY fid"))
-            .bind(bbox.min_x)
-            .bind(bbox.min_y)
-            .bind(bbox.max_x)
-            .bind(bbox.max_y)
-            .fetch_all(&self.pool)
-            .await?;
+        let rows = sqlx::query(spatial!(
+            "channel_centerline_edges",
+            "chan_class, geom",
+            "ORDER BY fid"
+        ))
+        .bind(bbox.min_x)
+        .bind(bbox.min_y)
+        .bind(bbox.max_x)
+        .bind(bbox.max_y)
+        .fetch_all(&self.pool)
+        .await?;
         let mut edges = Vec::with_capacity(rows.len());
         for row in &rows {
+            let class =
+                ChannelClass::parse(row.try_get::<Option<String>, _>("chan_class")?.as_deref());
             let blob: Vec<u8> = row.try_get("geom")?;
-            edges.extend(decode_centerline_edge(gpkg_wkb(&blob)?));
+            edges.extend(
+                decode_centerline_edge(gpkg_wkb(&blob)?)
+                    .into_iter()
+                    .map(|points| (points, class)),
+            );
         }
         Ok(edges)
     }
 
-    /// Whole channel-centerline components touching `bbox`, labelled by the
-    /// `component` column. Same contract as the PostGIS source: every edge of
-    /// a component that touches the box, wherever it falls.
+    /// All edges of every centerline component touching `bbox`, including edges
+    /// outside it.
     pub async fn centerline_components_in_bbox(
         &self,
         bbox: &BBox,
@@ -202,7 +239,7 @@ impl ChartSource for SnapshotSource {
         .await?;
         for row in &rows {
             let blob: Vec<u8> = row.try_get("geom")?;
-            let range = (row.try_get("drval1").ok(), row.try_get("drval2").ok());
+            let range = (row.try_get("drval1")?, row.try_get("drval2")?);
             append_polygons_with(&mut obstacles, gpkg_wkb(&blob)?, "depare", Some(range))?;
         }
         let depth_count = obstacles.len() - land_count;
@@ -235,22 +272,54 @@ impl ChartSource for SnapshotSource {
             }
         }
 
+        let hazard_count = obstacles.len() - land_count - depth_count;
+
+        // Restricted areas where entry is prohibited; merge_bands.sh keeps no others.
+        let rows = bind!(spatial!("resare_merged", "geom"))
+            .fetch_all(&self.pool)
+            .await?;
+        for row in &rows {
+            let blob: Vec<u8> = row.try_get("geom")?;
+            append_polygons(&mut obstacles, gpkg_wkb(&blob)?, "resare")?;
+        }
+        let resare_count = obstacles.len() - land_count - depth_count - hazard_count;
+
+        // Bridges and overhead cables lower than the air draft, and
+        // bridges with no charted clearance. Ignored without an air draft.
+        let rows = bind!(spatial!(
+            "overhead_merged",
+            "kind, geom",
+            "AND ?5 IS NOT NULL AND (clearance IS NULL OR clearance < ?5)"
+        ))
+        .bind(options.air_draft_m)
+        .fetch_all(&self.pool)
+        .await?;
+        for row in &rows {
+            let kind = overhead_source(row.try_get::<Option<String>, _>("kind")?.as_deref());
+            let blob: Vec<u8> = row.try_get("geom")?;
+            append_polygons(&mut obstacles, gpkg_wkb(&blob)?, kind)?;
+        }
+
         log::info!(
-            "Loaded {} obstacles ({land_count} land, {depth_count} shallow, {} obstrn/wrecks)",
+            "Loaded {} obstacles ({land_count} land, {depth_count} shallow, \
+             {hazard_count} obstrn/wrecks, {resare_count} prohibited areas, \
+             {} bridges/cables)",
             obstacles.len(),
-            obstacles.len() - land_count - depth_count,
+            obstacles.len() - land_count - depth_count - hazard_count - resare_count,
         );
 
         let mut zones: Vec<Obstacle> = Vec::new();
         let mut fairwy_count = 0usize;
         for (sql, label) in [
-            (spatial!("fairwy_merged", "geom"), "fairwy"),
-            (spatial!("drgare_merged", "geom"), "drgare"),
+            (spatial!("fairwy_merged", "chan_class, geom"), "fairwy"),
+            (spatial!("drgare_merged", "chan_class, geom"), "drgare"),
         ] {
             let rows = bind!(sql).fetch_all(&self.pool).await?;
             for row in &rows {
+                let class =
+                    ChannelClass::parse(row.try_get::<Option<String>, _>("chan_class")?.as_deref());
                 let blob: Vec<u8> = row.try_get("geom")?;
-                append_polygons(&mut zones, gpkg_wkb(&blob)?, label)?;
+                append_channel_polygons(&mut zones, gpkg_wkb(&blob)?, label, class)?;
             }
             if label == "fairwy" {
                 fairwy_count = zones.len();
@@ -312,7 +381,197 @@ mod tests {
         blob
     }
 
-    /// Writes a snapshot with the six required (empty) tables and, when
+    /// A closed square around `centre` as a GeoPackage Polygon blob.
+    fn gpkg_square(centre: [f64; 2], half: f64) -> Vec<u8> {
+        let [x, y] = centre;
+        let ring = [
+            [x - half, y - half],
+            [x + half, y - half],
+            [x + half, y + half],
+            [x - half, y + half],
+            [x - half, y - half],
+        ];
+        let mut blob = vec![b'G', b'P', 0, 0b0000_0001];
+        blob.extend_from_slice(&4326i32.to_le_bytes());
+        blob.push(1);
+        blob.extend_from_slice(&3u32.to_le_bytes());
+        blob.extend_from_slice(&1u32.to_le_bytes());
+        blob.extend_from_slice(&(ring.len() as u32).to_le_bytes());
+        for point in ring {
+            blob.extend_from_slice(&point[0].to_le_bytes());
+            blob.extend_from_slice(&point[1].to_le_bytes());
+        }
+        blob
+    }
+
+    const OBSTACLE_RTREES: [&str; 8] = [
+        "CREATE VIRTUAL TABLE rtree_lndare_merged_geom USING rtree(id, minx, maxx, miny, maxy)",
+        "CREATE VIRTUAL TABLE rtree_depare_merged_geom USING rtree(id, minx, maxx, miny, maxy)",
+        "CREATE VIRTUAL TABLE rtree_obstrn_merged_geom USING rtree(id, minx, maxx, miny, maxy)",
+        "CREATE VIRTUAL TABLE rtree_wrecks_merged_geom USING rtree(id, minx, maxx, miny, maxy)",
+        "CREATE VIRTUAL TABLE rtree_fairwy_merged_geom USING rtree(id, minx, maxx, miny, maxy)",
+        "CREATE VIRTUAL TABLE rtree_drgare_merged_geom USING rtree(id, minx, maxx, miny, maxy)",
+        "CREATE VIRTUAL TABLE rtree_resare_merged_geom USING rtree(id, minx, maxx, miny, maxy)",
+        "CREATE VIRTUAL TABLE rtree_overhead_merged_geom USING rtree(id, minx, maxx, miny, maxy)",
+    ];
+
+    /// One `overhead_merged` row: kind, clearance, centre of a small square.
+    type FixtureSpan = (&'static str, Option<f64>, [f64; 2]);
+
+    /// Writes a snapshot with R-trees on every merged table, one prohibited
+    /// area around `resare`, and the given bridges and cables.
+    async fn write_obstacle_snapshot(
+        name: &str,
+        resare: [f64; 2],
+        spans: &[FixtureSpan],
+    ) -> String {
+        let path = write_snapshot(name, None).await;
+        let pool = SqlitePoolOptions::new()
+            .connect(&format!("sqlite:{path}?mode=rw"))
+            .await
+            .expect("reopen snapshot");
+        for create in OBSTACLE_RTREES {
+            sqlx::query(create).execute(&pool).await.unwrap();
+        }
+        let half = 0.001;
+        let rows = std::iter::once(("resare_merged", None, None, resare)).chain(spans.iter().map(
+            |(kind, clearance, centre)| ("overhead_merged", Some(*kind), *clearance, *centre),
+        ));
+        for (fid, (table, kind, clearance, centre)) in rows.enumerate() {
+            let fid = fid as i64 + 1;
+            let blob = gpkg_square(centre, half);
+            if table == "resare_merged" {
+                sqlx::query("INSERT INTO resare_merged (fid, geom) VALUES (?1, ?2)")
+                    .bind(fid)
+                    .bind(blob)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            } else {
+                sqlx::query(
+                    "INSERT INTO overhead_merged (fid, geom, kind, clearance) VALUES (?1, ?2, ?3, ?4)",
+                )
+                .bind(fid)
+                .bind(blob)
+                .bind(kind)
+                .bind(clearance)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+            let rtree_insert = if table == "resare_merged" {
+                "INSERT INTO rtree_resare_merged_geom VALUES (?1, ?2, ?3, ?4, ?5)"
+            } else {
+                "INSERT INTO rtree_overhead_merged_geom VALUES (?1, ?2, ?3, ?4, ?5)"
+            };
+            sqlx::query(rtree_insert)
+                .bind(fid)
+                .bind(centre[0] - half)
+                .bind(centre[0] + half)
+                .bind(centre[1] - half)
+                .bind(centre[1] + half)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        pool.close().await;
+        path
+    }
+
+    const RESARE_AT: [f64; 2] = [0.1, 0.1];
+    const LOW_BRIDGE: [f64; 2] = [0.2, 0.1];
+    const HIGH_BRIDGE: [f64; 2] = [0.3, 0.1];
+    const UNKNOWN_BRIDGE: [f64; 2] = [0.4, 0.1];
+    const LOW_CABLE: [f64; 2] = [0.5, 0.1];
+    const SPANS: &[FixtureSpan] = &[
+        ("bridge", Some(4.0), LOW_BRIDGE),
+        ("bridge", Some(20.0), HIGH_BRIDGE),
+        ("bridge", None, UNKNOWN_BRIDGE),
+        ("cblohd", Some(5.0), LOW_CABLE),
+    ];
+
+    async fn load_obstacles_for(name: &str, air_draft_m: Option<f64>) -> Charts {
+        let path = write_obstacle_snapshot(name, RESARE_AT, SPANS).await;
+        let source = SnapshotSource::open(&path).await.expect("open snapshot");
+        let options = LoadOptions {
+            draft_m: 1.5,
+            air_draft_m,
+        };
+        let charts = source.load(&query_box(), &options).await.expect("load");
+        let _ = std::fs::remove_file(path);
+        charts
+    }
+
+    fn blocked_by(charts: &Charts, point: [f64; 2]) -> Option<&'static str> {
+        crate::enc::collision::collision_obstacle(point, &charts.obstacles)
+            .map(|obstacle| obstacle.source)
+    }
+
+    #[tokio::test]
+    async fn a_prohibited_area_is_an_obstacle() {
+        let charts = load_obstacles_for("resare", None).await;
+        assert_eq!(blocked_by(&charts, RESARE_AT), Some("resare"));
+        assert_eq!(blocked_by(&charts, [0.1, 0.3]), None);
+    }
+
+    #[tokio::test]
+    async fn spans_lower_than_the_air_draft_are_obstacles() {
+        let charts = load_obstacles_for("overhead-power", Some(5.5)).await;
+        assert_eq!(blocked_by(&charts, LOW_BRIDGE), Some("bridge"));
+        assert_eq!(blocked_by(&charts, HIGH_BRIDGE), None);
+        assert_eq!(blocked_by(&charts, UNKNOWN_BRIDGE), Some("bridge"));
+        assert_eq!(blocked_by(&charts, LOW_CABLE), Some("cblohd"));
+    }
+
+    #[tokio::test]
+    async fn only_an_area_with_land_or_depths_has_charts() {
+        let path = write_obstacle_snapshot("has-charts", RESARE_AT, &[]).await;
+        let source = SnapshotSource::open(&path).await.expect("open snapshot");
+        assert!(!source.has_charts(&query_box()).await.unwrap());
+
+        let pool = SqlitePoolOptions::new()
+            .connect(&format!("sqlite:{path}?mode=rw"))
+            .await
+            .expect("reopen snapshot");
+        sqlx::query("INSERT INTO depare_merged VALUES (1, ?1, 3.0, 5.0)")
+            .bind(gpkg_square([0.1, 0.1], 0.001))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO rtree_depare_merged_geom VALUES (1, 0.099, 0.101, 0.099, 0.101)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(source.has_charts(&query_box()).await.unwrap());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn without_an_air_draft_bridges_and_cables_are_ignored() {
+        let charts = load_obstacles_for("overhead-none", None).await;
+        for span in [LOW_BRIDGE, HIGH_BRIDGE, UNKNOWN_BRIDGE, LOW_CABLE] {
+            assert_eq!(blocked_by(&charts, span), None);
+        }
+        assert_eq!(blocked_by(&charts, RESARE_AT), Some("resare"));
+    }
+
+    #[tokio::test]
+    async fn a_lower_air_draft_passes_under_more_spans() {
+        let charts = load_obstacles_for("overhead-low", Some(2.5)).await;
+        assert_eq!(blocked_by(&charts, LOW_BRIDGE), None);
+        assert_eq!(blocked_by(&charts, LOW_CABLE), None);
+        assert_eq!(blocked_by(&charts, UNKNOWN_BRIDGE), Some("bridge"));
+    }
+
+    #[tokio::test]
+    async fn a_clearance_equal_to_the_air_draft_is_enough() {
+        let charts = load_obstacles_for("overhead-equal", Some(20.0)).await;
+        assert_eq!(blocked_by(&charts, HIGH_BRIDGE), None);
+        let charts = load_obstacles_for("overhead-higher", Some(20.1)).await;
+        assert_eq!(blocked_by(&charts, HIGH_BRIDGE), Some("bridge"));
+    }
+
+    /// Writes a snapshot with the required (empty) tables and, when
     /// `centerline` is given, a `channel_centerline_edges` layer with its
     /// R-tree, laid out as `ogr2ogr` writes them.
     async fn write_snapshot(name: &str, centerline: Option<&[FixtureEdge]>) -> String {
@@ -331,8 +590,10 @@ mod tests {
             "CREATE TABLE depare_merged (fid INTEGER PRIMARY KEY, geom BLOB, drval1 REAL, drval2 REAL)",
             "CREATE TABLE obstrn_merged (fid INTEGER PRIMARY KEY, geom BLOB, valsou REAL)",
             "CREATE TABLE wrecks_merged (fid INTEGER PRIMARY KEY, geom BLOB, valsou REAL)",
-            "CREATE TABLE fairwy_merged (fid INTEGER PRIMARY KEY, geom BLOB)",
-            "CREATE TABLE drgare_merged (fid INTEGER PRIMARY KEY, geom BLOB)",
+            "CREATE TABLE fairwy_merged (fid INTEGER PRIMARY KEY, geom BLOB, chan_class TEXT)",
+            "CREATE TABLE drgare_merged (fid INTEGER PRIMARY KEY, geom BLOB, chan_class TEXT)",
+            "CREATE TABLE resare_merged (fid INTEGER PRIMARY KEY, geom BLOB)",
+            "CREATE TABLE overhead_merged (fid INTEGER PRIMARY KEY, geom BLOB, kind TEXT, clearance REAL)",
         ] {
             sqlx::query(create).execute(&pool).await.unwrap();
         }
@@ -340,7 +601,7 @@ mod tests {
         if let Some(edges) = centerline {
             sqlx::query(
                 "CREATE TABLE channel_centerline_edges \
-                 (fid INTEGER PRIMARY KEY, component INTEGER, geom BLOB)",
+                 (fid INTEGER PRIMARY KEY, component INTEGER, chan_class TEXT, geom BLOB)",
             )
             .execute(&pool)
             .await
@@ -354,13 +615,16 @@ mod tests {
             .unwrap();
             for (fid, (component, points)) in edges.iter().enumerate() {
                 let fid = fid as i64 + 1;
-                sqlx::query("INSERT INTO channel_centerline_edges VALUES (?1, ?2, ?3)")
-                    .bind(fid)
-                    .bind(*component)
-                    .bind(gpkg_line(points))
-                    .execute(&pool)
-                    .await
-                    .unwrap();
+                sqlx::query(
+                    "INSERT INTO channel_centerline_edges (fid, component, chan_class, geom) \
+                     VALUES (?1, ?2, 'ship', ?3)",
+                )
+                .bind(fid)
+                .bind(*component)
+                .bind(gpkg_line(points))
+                .execute(&pool)
+                .await
+                .unwrap();
                 let xs = points.iter().map(|p| p[0]);
                 let ys = points.iter().map(|p| p[1]);
                 sqlx::query(
@@ -409,9 +673,9 @@ mod tests {
         assert_eq!(
             edges,
             vec![
-                [[0.0, 0.0], [1.0, 0.0]],
-                [[1.0, 0.0], [5.0, 0.0]],
-                [[0.5, 0.5], [0.6, 0.6]],
+                ([[0.0, 0.0], [1.0, 0.0]], ChannelClass::Ship),
+                ([[1.0, 0.0], [5.0, 0.0]], ChannelClass::Ship),
+                ([[0.5, 0.5], [0.6, 0.6]], ChannelClass::Ship),
             ]
         );
         let _ = std::fs::remove_file(path);

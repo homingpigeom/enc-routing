@@ -32,10 +32,7 @@ pub(crate) fn capturing() -> bool {
     CAPTURE.with(|capture| capture.borrow().is_some())
 }
 
-/// Merges features captured on a different thread (e.g. one leg of a
-/// `plan_waypoints` route, run on its own `std::thread::scope` thread with
-/// its own `start_capture`/`take_capture` cycle, since `CAPTURE` is
-/// thread-local) into this thread's buffer, if this thread is capturing.
+/// Adds features captured on another thread, if this thread is capturing.
 pub(crate) fn extend_capture(features: Vec<String>) {
     CAPTURE.with(|capture| {
         if let Some(buffer) = capture.borrow_mut().as_mut() {

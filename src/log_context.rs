@@ -45,12 +45,8 @@ impl Drop for RequestLogScope {
     }
 }
 
-/// Installs the crate's logger. Lines carry a `[route-N]` tag whenever they are
-/// emitted inside a request scope, so the CLI and the server format alike.
-///
-/// `sqlx::query` logs every statement with its full SQL at DEBUG, which buries
-/// this crate's own output under query dumps. It is capped at WARN unless
-/// `RUST_LOG` names `sqlx` explicitly, so asking for SQL still works.
+/// Installs the logger. Lines logged inside a request scope get a `[route-N]`
+/// tag. SQL statements are hidden unless `RUST_LOG` names `sqlx`.
 pub fn init_logger() {
     let sqlx_requested = std::env::var("RUST_LOG").is_ok_and(|value| value.contains("sqlx"));
     let default = if sqlx_requested {

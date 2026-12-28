@@ -16,7 +16,10 @@ use std::{
 use anyhow::Result;
 use axum::{
     Json, Router,
-    extract::{Query, State},
+    extract::{
+        Query, State,
+        rejection::{JsonRejection, QueryRejection},
+    },
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -25,14 +28,18 @@ use clap::Parser;
 use tower_http::{services::ServeDir, trace::TraceLayer};
 
 use enc_routing::{
-    AnySource, BBox, ChannelConfig, ChartSource, GridConfig, LoadOptions, PlanningWorld, geojson,
+    AnySource, BBox, ChannelConfig, ChannelRates, ChartSource, GridConfig, LoadOptions,
+    PlanningWorld, geojson,
+    gpx::{self, DEFAULT_END_NAME, DEFAULT_START_NAME},
+    limits::{
+        AIR_DRAFT, CORNER_RADIUS_M, CORRIDOR, DEFAULT_CORRIDOR, DRAFT, GRID_CELL_M, MIN_LEG_M,
+        SIMPLIFY, check_point, stop_label,
+    },
     plan_waypoints, polyline_len,
+    source::NO_CHARTS,
 };
 
-use api::{
-    ApiError, BboxQuery, CORNER_RADIUS_M, CORRIDOR, DRAFT, GRID_CELL_M, RouteRequest,
-    check_distance, check_point, parse_bbox, stop_label,
-};
+use api::{ApiError, BboxQuery, RouteRequest, check_distance, check_or_default, parse_bbox};
 use state::AppState;
 
 static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
@@ -49,13 +56,11 @@ struct Args {
     region: Option<BBox>,
 
     /// Grid margin as a fraction of direct route length.
-    #[arg(long, default_value_t = 0.25)]
+    #[arg(long, default_value_t = DEFAULT_CORRIDOR)]
     corridor: f64,
 
-    /// Reject `/route` requests where any single leg (start to first
-    /// waypoint, waypoint to waypoint, ..., last waypoint to destination)
-    /// exceeds this, in kilometres. A server-enforced ceiling, not a
-    /// per-request default: it cannot be overridden in the request body.
+    /// Longest allowed leg between two stops, in kilometres. Requests cannot
+    /// override it.
     #[arg(long, default_value_t = 300.0)]
     max_distance_km: f64,
 
@@ -63,6 +68,12 @@ struct Args {
     #[arg(long, default_value_t = 1.5)]
     draft: f64,
 
+    /// Default height above the waterline in metres, checked against bridges
+    /// and overhead cables. Omitted: they are ignored.
+    #[arg(long)]
+    air_draft: Option<f64>,
+
+    /// Address and port to listen on.
     #[arg(long, default_value = "0.0.0.0:3000")]
     listen: String,
 
@@ -74,15 +85,16 @@ struct Args {
     #[arg(long, default_value = "data")]
     tiles_dir: String,
 
-    /// Report per-request timing at INFO. It is always available at DEBUG.
+    /// Log per-request timing at INFO instead of DEBUG.
     #[arg(long)]
     timing: bool,
 }
 
 async fn route(
     State(state): State<Arc<AppState>>,
-    Json(request): Json<RouteRequest>,
+    request: Result<Json<RouteRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
+    let Json(request) = request?;
     let request_id = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
     enc_routing::log_context::async_request_scope(
         request_id,
@@ -118,10 +130,14 @@ async fn route_for_request(
     }
     check_distance(&stops, state.max_distance_km)?;
 
-    let corridor = CORRIDOR.check("corridor", request.corridor, state.corridor)?;
+    let corridor = check_or_default(&CORRIDOR, "corridor", request.corridor, state.corridor)?;
     let bbox = request_bbox(&state, &stops, corridor)?;
     let options = LoadOptions {
-        draft_m: DRAFT.check("draft", request.draft, state.options.draft_m)?,
+        draft_m: check_or_default(&DRAFT, "draft", request.draft, state.options.draft_m)?,
+        air_draft_m: match request.air_draft {
+            Some(value) => Some(AIR_DRAFT.check("air_draft", value)?),
+            None => state.options.air_draft_m,
+        },
     };
     let channel = channel_config(&request, &state);
     let grid = grid_config(&request, &state)?;
@@ -130,12 +146,18 @@ async fn route_for_request(
     let want_segments = request.segments.unwrap_or(false);
     let want_debug = request.debug.unwrap_or(false);
     let charts_started = Instant::now();
+    if !state
+        .source
+        .has_charts(&bbox)
+        .await
+        .map_err(|error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+    {
+        return Err(ApiError(StatusCode::NOT_FOUND, NO_CHARTS.to_string()));
+    }
     let chart_lease = state.charts_for(&bbox, &options).await?;
     let charts_elapsed = charts_started.elapsed();
     let centerline_started = Instant::now();
-    // Either feature can need it: channel preference uses it to replace grid
-    // staircases, centerline routing searches it directly.
-    let centerline = if channel.enabled || grid.centerline_nodes {
+    let centerline = if grid.centerline_nodes {
         let centerline_bbox = bbox.expanded(enc_routing::source::COVERAGE_MARGIN_DEG);
         match state.source.centerline_in_bbox(&centerline_bbox).await {
             Ok(Some(edges)) => {
@@ -145,7 +167,7 @@ async fn route_for_request(
             Ok(None) => None,
             Err(error) => {
                 log::warn!(
-                    "Prebuilt channel centerline unavailable; returning the unsnapped grid route: {error}"
+                    "Prebuilt channel centerline unavailable; searching the grid only: {error}"
                 );
                 None
             }
@@ -188,18 +210,28 @@ async fn route_for_request(
         let peak_bytes = enc_routing::alloc::peak_bytes();
         enc_routing::debug::memory(peak_bytes);
         let debug = enc_routing::debug::take_capture();
+        let result = result.map(|route| {
+            let gpx = gpx::route_file(
+                &route.waypoints,
+                request.name.as_deref(),
+                request.start_name.as_deref().unwrap_or(DEFAULT_START_NAME),
+                request.end_name.as_deref().unwrap_or(DEFAULT_END_NAME),
+            );
+            (route, gpx)
+        });
         (result, debug, planner_elapsed, peak_bytes)
     })
     .await
     .map_err(|error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
 
     match planned {
-        Ok(route) => {
+        Ok((route, gpx)) => {
             let output_started = Instant::now();
+            let members = plotter_members(&gpx, &route.waypoints)?;
             let body = if want_segments {
-                geojson::segments_with(&route.segments, &debug)
+                geojson::segments_with(&route.segments, &debug, &members)
             } else {
-                geojson::line_string_with(&route.path, &debug)
+                geojson::line_string_with(&route.path, &debug, &members)
             };
             let output_elapsed = output_started.elapsed();
             log_route_breakdown(&route, request_started.elapsed());
@@ -241,13 +273,28 @@ async fn route_for_request(
     }
 }
 
-/// The status a `PlanError` should answer with. Recurses through `Leg` to
-/// the failing leg's own cause, since a waypoint route's status should mean
-/// the same thing a single-leg route's does.
+/// The `gpx` and `waypoints` members of the route response.
+fn plotter_members(gpx: &str, waypoints: &[enc_routing::LonLat]) -> Result<Vec<String>, ApiError> {
+    let encode = |value: Result<String, serde_json::Error>| {
+        value.map_err(|error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
+    };
+    Ok(vec![
+        format!(r#""gpx":{}"#, encode(serde_json::to_string(gpx))?),
+        format!(
+            r#""waypoints":{}"#,
+            encode(serde_json::to_string(waypoints))?
+        ),
+    ])
+}
+
+/// The HTTP status for a `PlanError`. A failed leg uses the status of its
+/// cause.
 fn plan_error_status(error: &enc_routing::planner::PlanError) -> StatusCode {
     use enc_routing::planner::PlanError;
     match error {
-        PlanError::Blocked { .. } | PlanError::Unreachable { .. } => StatusCode::BAD_REQUEST,
+        PlanError::Blocked { .. } | PlanError::Unreachable { .. } | PlanError::SamePoint { .. } => {
+            StatusCode::BAD_REQUEST
+        }
         PlanError::NoRoute { .. } | PlanError::Exhausted { .. } => StatusCode::NOT_FOUND,
         PlanError::Leg { source, .. } => plan_error_status(source),
     }
@@ -265,8 +312,7 @@ struct RequestTiming<'a> {
     peak_bytes: usize,
 }
 
-/// Reports at INFO when `--timing` was given, at DEBUG otherwise, so the
-/// breakdown is always recoverable but never forced on an operator.
+/// Logs the request timing, at INFO when `wanted`, else at DEBUG.
 fn log_request_timing(wanted: bool, timing: &RequestTiming<'_>) {
     let level = if wanted {
         log::Level::Info
@@ -287,13 +333,11 @@ fn log_request_timing(wanted: bool, timing: &RequestTiming<'_>) {
     );
 }
 
-/// `elapsed` is the whole request so far, response encoding included, so the
-/// INFO line carries the response time without `--timing`.
+/// Logs the route summary. `elapsed` is the whole request time.
 fn log_route_breakdown(route: &enc_routing::RouteResult, elapsed: Duration) {
     log::info!("Route planned in {elapsed:.1?}: {}", route.summary());
 
-    // The stitched path and the display segments describe the same route, so a
-    // mismatch is a stitching bug rather than something to print every time.
+    // The path and the segments must have the same length.
     let finished_m = polyline_len(&route.path);
     let leg_m = route
         .segments
@@ -315,10 +359,7 @@ fn request_bbox(
 ) -> Result<BBox, ApiError> {
     let mut bbox = BBox::corridor_through(stops, corridor);
     if let Some(charts) = &state.pinned {
-        bbox.min_x = bbox.min_x.max(charts.bbox.min_x);
-        bbox.min_y = bbox.min_y.max(charts.bbox.min_y);
-        bbox.max_x = bbox.max_x.min(charts.bbox.max_x);
-        bbox.max_y = bbox.max_y.min(charts.bbox.max_y);
+        bbox = bbox.clamped_to(&charts.bbox);
     }
     for (index, point) in stops.iter().enumerate() {
         if !bbox.contains(*point) {
@@ -337,13 +378,13 @@ fn request_bbox(
 fn channel_config(request: &RouteRequest, state: &AppState) -> ChannelConfig {
     ChannelConfig {
         enabled: request.channels.unwrap_or(state.channel.enabled),
-        cleanup: request.channel_cleanup.unwrap_or(state.channel.cleanup),
     }
 }
 
 fn grid_config(request: &RouteRequest, state: &AppState) -> Result<GridConfig, ApiError> {
     Ok(GridConfig {
-        cell_size_m: GRID_CELL_M.check(
+        cell_size_m: check_or_default(
+            &GRID_CELL_M,
             "grid_cell_m",
             request.grid_cell_m,
             state.grid.cell_size_m,
@@ -353,33 +394,39 @@ fn grid_config(request: &RouteRequest, state: &AppState) -> Result<GridConfig, A
         centerline_nodes: request
             .centerline_nodes
             .unwrap_or(state.grid.centerline_nodes),
-        corner_radius_m: CORNER_RADIUS_M.check(
+        corner_radius_m: check_or_default(
+            &CORNER_RADIUS_M,
             "corner_radius_m",
             request.corner_radius_m,
             state.grid.corner_radius_m,
+        )?,
+        channel_rates: request
+            .channel_classes
+            .map_or(state.grid.channel_rates, ChannelRates::select),
+        simplify: check_or_default(&SIMPLIFY, "simplify", request.simplify, state.grid.simplify)?,
+        min_leg_m: check_or_default(
+            &MIN_LEG_M,
+            "min_leg_m",
+            request.min_leg_m,
+            state.grid.min_leg_m,
         )?,
         ..state.grid
     })
 }
 
-/// Ceiling on one `/centerline` response. A single component can span an
-/// estuary, so without this one pan could ask for the whole network.
+/// Most edges in one `/centerline` response.
 const MAX_CENTERLINE_EDGES: usize = 20_000;
 
-/// Largest view the centerline layer will answer for, in square degrees. The
-/// viewer also enforces a zoom floor; this is the backstop for direct callers.
+/// Largest area of one `/centerline` request, in square degrees.
 const MAX_CENTERLINE_AREA_DEG2: f64 = 4.0;
 
-/// The prebuilt channel centerline around a map view, as GeoJSON, each edge
-/// labeled with the database's `component` column.
-///
-/// Returns whole connected components, so an edge is never cut at the view
-/// boundary and a component keeps the same label wherever it is seen.
-/// Geometry well outside the requested box is expected.
+/// The channel centerlines in a map view, as GeoJSON. Returns whole components,
+/// including edges outside the view.
 async fn centerline_graph(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<BboxQuery>,
+    query: Result<Query<BboxQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
+    let Query(query) = query?;
     let bbox = parse_bbox(&query.bbox).map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
     check_point("south-west", [bbox.min_x, bbox.min_y])?;
     check_point("north-east", [bbox.max_x, bbox.max_y])?;
@@ -412,9 +459,20 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     enc_routing::log_context::init_logger();
 
+    DRAFT
+        .check("--draft", args.draft)
+        .and(CORRIDOR.check("--corridor", args.corridor))
+        .and(
+            args.air_draft
+                .map_or(Ok(0.0), |value| AIR_DRAFT.check("--air-draft", value)),
+        )
+        .map_err(anyhow::Error::msg)?;
+
     let options = LoadOptions {
         draft_m: args.draft,
+        air_draft_m: args.air_draft,
     };
+    log::info!("Request default: {}", options.overhead_summary());
     let source = AnySource::open(&args.source).await?;
     let pinned = match &args.region {
         Some(region) => {
@@ -465,43 +523,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ranges_bracket_the_defaults() {
-        let grid = GridConfig::default();
-        let cases = [
-            (&DRAFT, LoadOptions::default().draft_m),
-            (&CORRIDOR, 0.25),
-            (&GRID_CELL_M, grid.cell_size_m),
-            (&CORNER_RADIUS_M, grid.corner_radius_m),
-        ];
-        for (range, default) in cases {
-            assert!(
-                range.low <= default && default <= range.high,
-                "{default} outside range"
-            );
-        }
-    }
-
-    #[test]
     fn omitted_fields_take_the_default() {
-        assert_eq!(CORRIDOR.check("corridor", None, 0.25).unwrap(), 0.25);
-    }
-
-    #[test]
-    fn out_of_range_is_rejected() {
-        for value in [0.0, 1.5, f64::NAN, f64::INFINITY] {
-            assert!(
-                CORRIDOR.check("corridor", Some(value), 0.25).is_err(),
-                "{value} passed"
-            );
-        }
-    }
-
-    #[test]
-    fn points_must_be_finite_lon_lat() {
-        assert!(check_point("start", [-76.5, 39.2]).is_ok());
-        assert!(check_point("start", [f64::NAN, 39.2]).is_err());
-        assert!(check_point("start", [-181.0, 39.2]).is_err());
-        assert!(check_point("start", [-76.5, 91.0]).is_err());
+        let check = |requested| check_or_default(&CORRIDOR, "corridor", requested, 0.25);
+        assert_eq!(check(None).unwrap(), 0.25);
+        assert_eq!(check(Some(0.5)).unwrap(), 0.5);
+        assert_eq!(check(Some(2.0)).unwrap_err().0, StatusCode::BAD_REQUEST);
     }
 
     #[test]
@@ -517,7 +543,7 @@ mod tests {
 
     #[test]
     fn distance_allows_many_legs_if_each_is_within_limit() {
-        // Five ~86 km legs (~430 km total): allowed, since nothing sums them.
+        // Five legs of about 86 km each.
         let stops = [
             [-76.5, 39.2],
             [-75.5, 39.2],

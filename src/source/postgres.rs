@@ -1,11 +1,11 @@
-//! PostGIS-backed chart source, the server-side path.
+//! PostGIS-backed chart source.
 
 mod load;
 
 use anyhow::{Context, Result};
 use sqlx::{Row, postgres::PgPool};
 
-use crate::{CenterlineEdge, LabeledCenterlineEdge, enc::BBox};
+use crate::{CenterlineEdge, LabeledCenterlineEdge, channel_class::ChannelClass, enc::BBox};
 
 use super::{COVERAGE_MARGIN_DEG, ChartSource, Charts, LoadOptions, decode_centerline_edge};
 use load::{load_channels, load_obstacles};
@@ -23,7 +23,21 @@ impl PostgisSource {
         })
     }
 
-    pub async fn centerline_in_bbox(&self, bbox: &BBox) -> Result<Vec<CenterlineEdge>> {
+    /// Whether any land or depth area is charted in `bbox`.
+    pub async fn has_charts(&self, bbox: &BBox) -> Result<bool> {
+        Ok(sqlx::query_scalar(HAS_CHARTS_SQL)
+            .bind(bbox.min_x)
+            .bind(bbox.min_y)
+            .bind(bbox.max_x)
+            .bind(bbox.max_y)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
+    pub async fn centerline_in_bbox(
+        &self,
+        bbox: &BBox,
+    ) -> Result<Vec<(CenterlineEdge, ChannelClass)>> {
         let exists = sqlx::query_scalar::<_, bool>(
             "SELECT to_regclass('public.channel_centerline_edges') IS NOT NULL",
         )
@@ -33,27 +47,29 @@ impl PostgisSource {
             return Ok(Vec::new());
         }
 
-        let rows = sqlx::query_scalar::<_, Vec<u8>>(PREBUILT_CENTERLINE_SQL)
+        let rows = sqlx::query(PREBUILT_CENTERLINE_SQL)
             .bind(bbox.min_x)
             .bind(bbox.min_y)
             .bind(bbox.max_x)
             .bind(bbox.max_y)
             .fetch_all(&self.pool)
             .await?;
-        Ok(rows
-            .into_iter()
-            .flat_map(|wkb| decode_centerline_edge(&wkb))
-            .collect())
+        let mut edges = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let class =
+                ChannelClass::parse(row.try_get::<Option<String>, _>("chan_class")?.as_deref());
+            let wkb_bytes: Vec<u8> = row.try_get("geom")?;
+            edges.extend(
+                decode_centerline_edge(&wkb_bytes)
+                    .into_iter()
+                    .map(|points| (points, class)),
+            );
+        }
+        Ok(edges)
     }
 
-    /// Whole channel-centerline components touching `bbox`, labelled by the
-    /// database `component` column.
-    ///
-    /// Two queries: first find which components touch the box, then fetch
-    /// every edge of those components regardless of where it falls. A
-    /// component is therefore never cut at the view boundary, whereas a
-    /// one-row-per-tile slice would make a channel appear to end at a tile
-    /// seam.
+    /// All edges of every centerline component touching `bbox`, including edges
+    /// outside it.
     pub async fn centerline_components_in_bbox(
         &self,
         bbox: &BBox,
@@ -96,8 +112,13 @@ impl PostgisSource {
     }
 }
 
+const HAS_CHARTS_SQL: &str = r#"
+SELECT EXISTS (SELECT 1 FROM depare_merged WHERE geom && ST_MakeEnvelope($1, $2, $3, $4, 4326))
+    OR EXISTS (SELECT 1 FROM lndare_merged WHERE geom && ST_MakeEnvelope($1, $2, $3, $4, 4326))
+"#;
+
 const PREBUILT_CENTERLINE_SQL: &str = r#"
-SELECT ST_AsBinary(geom)
+SELECT chan_class, ST_AsBinary(geom) AS geom
 FROM channel_centerline_edges
 WHERE geom && ST_MakeEnvelope($1, $2, $3, $4, 4326)
 ORDER BY id
@@ -120,7 +141,8 @@ ORDER BY id
 impl ChartSource for PostgisSource {
     async fn load(&self, bbox: &BBox, options: &LoadOptions) -> Result<Charts> {
         let coverage = bbox.expanded(COVERAGE_MARGIN_DEG);
-        let obstacles = load_obstacles(&self.pool, &coverage, options.draft_m).await?;
+        let obstacles =
+            load_obstacles(&self.pool, &coverage, options.draft_m, options.air_draft_m).await?;
         let channels = load_channels(&self.pool, &coverage).await?;
         Ok(Charts {
             bbox: coverage,
